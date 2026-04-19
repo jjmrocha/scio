@@ -1,7 +1,7 @@
 .PHONY: help build run test lint tidy
 .DEFAULT_GOAL := help
 
-BINARY := knowledge-mcp
+BINARY := scio
 
 help:
 	@echo "Usage: make <target> [ROOT=<dir>]"

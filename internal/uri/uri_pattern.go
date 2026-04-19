@@ -3,7 +3,7 @@ package uri
 import (
 	"regexp"
 
-	"github.com/jjmrocha/knowledge-mcp/internal/model"
+	"github.com/jjmrocha/scio/internal/model"
 )
 
 type uriPattern struct {

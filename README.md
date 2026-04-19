@@ -1,1 +1,1 @@
-# knowledge-mcp
+# scio

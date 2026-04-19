@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jjmrocha/knowledge-mcp/internal/model"
+	"github.com/jjmrocha/scio/internal/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

@@ -3,7 +3,7 @@ package helper_test
 import (
 	"testing"
 
-	"github.com/jjmrocha/knowledge-mcp/internal/helper"
+	"github.com/jjmrocha/scio/internal/helper"
 	"github.com/stretchr/testify/assert"
 )
 

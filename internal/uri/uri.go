@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jjmrocha/knowledge-mcp/internal/model"
+	"github.com/jjmrocha/scio/internal/model"
 )
 
 type URI struct {

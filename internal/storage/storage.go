@@ -5,8 +5,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/jjmrocha/knowledge-mcp/internal/model"
-	"github.com/jjmrocha/knowledge-mcp/internal/uri"
+	"github.com/jjmrocha/scio/internal/model"
+	"github.com/jjmrocha/scio/internal/uri"
 )
 
 const folderPermissions = 0o755

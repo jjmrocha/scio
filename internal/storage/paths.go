@@ -3,8 +3,8 @@ package storage
 import (
 	"path/filepath"
 
-	"github.com/jjmrocha/knowledge-mcp/internal/model"
-	"github.com/jjmrocha/knowledge-mcp/internal/uri"
+	"github.com/jjmrocha/scio/internal/model"
+	"github.com/jjmrocha/scio/internal/uri"
 )
 
 func FileName(rootDir string, u *uri.URI) string {

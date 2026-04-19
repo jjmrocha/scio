@@ -5,8 +5,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/jjmrocha/knowledge-mcp/internal/storage"
-	"github.com/jjmrocha/knowledge-mcp/internal/uri"
+	"github.com/jjmrocha/scio/internal/storage"
+	"github.com/jjmrocha/scio/internal/uri"
 )
 
 const rootDir = "/data/knowledge"

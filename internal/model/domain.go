@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jjmrocha/knowledge-mcp/internal/entity"
+	"github.com/jjmrocha/scio/internal/entity"
 	"gopkg.in/yaml.v3"
 )
 

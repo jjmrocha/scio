@@ -3,7 +3,7 @@ package entity_test
 import (
 	"testing"
 
-	"github.com/jjmrocha/knowledge-mcp/internal/entity"
+	"github.com/jjmrocha/scio/internal/entity"
 	"github.com/stretchr/testify/assert"
 )
 

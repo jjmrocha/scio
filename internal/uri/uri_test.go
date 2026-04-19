@@ -5,9 +5,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/jjmrocha/knowledge-mcp/internal/helper"
-	"github.com/jjmrocha/knowledge-mcp/internal/model"
-	"github.com/jjmrocha/knowledge-mcp/internal/uri"
+	"github.com/jjmrocha/scio/internal/helper"
+	"github.com/jjmrocha/scio/internal/model"
+	"github.com/jjmrocha/scio/internal/uri"
 )
 
 func TestParse_ValidPatterns(t *testing.T) {
