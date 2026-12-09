@@ -6,7 +6,6 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/jjmrocha/scio/internal/storage"
-	"github.com/jjmrocha/scio/internal/uri"
 )
 
 const rootDir = "/data/knowledge"
@@ -56,10 +55,11 @@ func TestFileName(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			u, err := uri.Parse(tc.rawURI)
-			assert.NoError(t, err)
-
+			// given
+			u := mustParseURI(t, tc.rawURI)
+			// when
 			result := storage.FileName(rootDir, u)
+			// then
 			assert.Equal(t, tc.expected, result)
 		})
 	}
@@ -110,10 +110,11 @@ func TestFileDir(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			u, err := uri.Parse(tc.rawURI)
-			assert.NoError(t, err)
-
+			// given
+			u := mustParseURI(t, tc.rawURI)
+			// when
 			result := storage.FileDir(rootDir, u)
+			// then
 			assert.Equal(t, tc.expected, result)
 		})
 	}

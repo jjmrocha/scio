@@ -5,23 +5,15 @@ import (
 	"testing"
 	"time"
 
-	v1 "github.com/jjmrocha/scio/internal/model"
+	"github.com/jjmrocha/scio/internal/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// tagContent builds a minimal valid tag file content string.
-func tagContent(meta, body string) string {
-	return "---\n" + meta + "\n---\n" + body
-}
-
-// ---------------------------------------------------------------------------
-// ParseTag — happy paths
-// ---------------------------------------------------------------------------
-
-func TestParseTag_ValidTag(t *testing.T) {
-	// given
-	meta := `entity: tag
+func TestParseTag(t *testing.T) {
+	t.Run("valid tag", func(t *testing.T) {
+		// given
+		meta := `entity: tag
 schema: 1
 uri: scio://tags/business-rule
 version: 1
@@ -33,28 +25,25 @@ allowed-entities:
     - concept
 broader: []
 narrower: []`
-	content := tagContent(meta, "")
+		content := entityContent(meta, "")
+		// when
+		result, err := model.ParseTag(content)
+		// then
+		require.NoError(t, err)
+		assert.Equal(t, "tag", result.Entity)
+		assert.Equal(t, 1, result.Schema)
+		assert.Equal(t, "scio://tags/business-rule", result.URI)
+		assert.Equal(t, 1, result.Version)
+		assert.True(t, result.Created.Equal(time.Date(2026, 2, 15, 10, 0, 0, 0, time.UTC)))
+		assert.True(t, result.LastUpdate.Equal(time.Date(2026, 2, 19, 14, 30, 0, 0, time.UTC)))
+		assert.Equal(t, []string{"context", "domain", "concept"}, result.AllowedEntities)
+		assert.Equal(t, []string{}, result.Broader)
+		assert.Equal(t, []string{}, result.Narrower)
+	})
 
-	// when
-	tag, err := v1.ParseTag(content)
-
-	// then
-	require.NoError(t, err)
-	require.NotNil(t, tag)
-	assert.Equal(t, "tag", tag.Entity)
-	assert.Equal(t, 1, tag.Schema)
-	assert.Equal(t, "scio://tags/business-rule", tag.URI)
-	assert.Equal(t, 1, tag.Version)
-	assert.True(t, tag.Created.Equal(time.Date(2026, 2, 15, 10, 0, 0, 0, time.UTC)))
-	assert.True(t, tag.LastUpdate.Equal(time.Date(2026, 2, 19, 14, 30, 0, 0, time.UTC)))
-	assert.Equal(t, []string{"context", "domain", "concept"}, tag.AllowedEntities)
-	assert.Equal(t, []string{}, tag.Broader)
-	assert.Equal(t, []string{}, tag.Narrower)
-}
-
-func TestParseTag_BodyIsExtracted(t *testing.T) {
-	// given
-	meta := `entity: tag
+	t.Run("body is extracted", func(t *testing.T) {
+		// given
+		meta := `entity: tag
 schema: 1
 uri: scio://tags/pricing
 version: 2
@@ -64,20 +53,18 @@ allowed-entities:
     - concept
 broader: []
 narrower: []`
-	body := "Tags all entities related to pricing logic.\n"
-	content := tagContent(meta, body)
+		body := "Tags all entities related to pricing logic.\n"
+		content := entityContent(meta, body)
+		// when
+		result, err := model.ParseTag(content)
+		// then
+		require.NoError(t, err)
+		assert.Equal(t, body, result.Body)
+	})
 
-	// when
-	tag, err := v1.ParseTag(content)
-
-	// then
-	require.NoError(t, err)
-	assert.Equal(t, body, tag.Body)
-}
-
-func TestParseTag_EmptyAllowedEntities(t *testing.T) {
-	// given — explicit empty list disables the tag
-	meta := `entity: tag
+	t.Run("empty allowed-entities", func(t *testing.T) {
+		// given
+		meta := `entity: tag
 schema: 1
 uri: scio://tags/disabled
 version: 1
@@ -86,19 +73,17 @@ last-update: 2026-01-01T00:00:00Z
 allowed-entities: []
 broader: []
 narrower: []`
-	content := tagContent(meta, "")
+		content := entityContent(meta, "")
+		// when
+		result, err := model.ParseTag(content)
+		// then
+		require.NoError(t, err)
+		assert.Empty(t, result.AllowedEntities)
+	})
 
-	// when
-	tag, err := v1.ParseTag(content)
-
-	// then
-	require.NoError(t, err)
-	assert.Empty(t, tag.AllowedEntities)
-}
-
-func TestParseTag_BroaderAndNarrower(t *testing.T) {
-	// given
-	meta := `entity: tag
+	t.Run("broader and narrower", func(t *testing.T) {
+		// given
+		meta := `entity: tag
 schema: 1
 uri: scio://tags/discount
 version: 1
@@ -111,301 +96,269 @@ broader:
 narrower:
     - scio://tags/seasonal-discount
     - scio://tags/bulk-discount`
-	content := tagContent(meta, "")
+		content := entityContent(meta, "")
+		// when
+		result, err := model.ParseTag(content)
+		// then
+		require.NoError(t, err)
+		assert.Equal(t, []string{"scio://tags/pricing"}, result.Broader)
+		assert.Equal(t, []string{"scio://tags/seasonal-discount", "scio://tags/bulk-discount"}, result.Narrower)
+	})
 
-	// when
-	tag, err := v1.ParseTag(content)
+	t.Run("missing frontmatter", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+		}{
+			{name: "empty string", input: ""},
+			{name: "no delimiters", input: "entity: tag\nschema: 1"},
+			{name: "only opening delimiter", input: "---\nentity: tag\n"},
+		}
 
-	// then
-	require.NoError(t, err)
-	assert.Equal(t, []string{"scio://tags/pricing"}, tag.Broader)
-	assert.Equal(t, []string{"scio://tags/seasonal-discount", "scio://tags/bulk-discount"}, tag.Narrower)
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				input := tc.input
+				// when
+				result, err := model.ParseTag(input)
+				// then
+				assert.ErrorContains(t, err, "failed to parse tag file")
+				assert.Nil(t, result)
+			})
+		}
+	})
+
+	t.Run("invalid yaml", func(t *testing.T) {
+		// given
+		content := entityContent("entity: [\nbad yaml", "")
+		// when
+		result, err := model.ParseTag(content)
+		// then
+		assert.ErrorContains(t, err, "failed to unmarshal tag metadata")
+		assert.Nil(t, result)
+	})
+
+	t.Run("wrong entity type", func(t *testing.T) {
+		tests := []struct {
+			name       string
+			entityType string
+		}{
+			{name: "concept entity", entityType: "concept"},
+			{name: "context entity", entityType: "context"},
+			{name: "domain entity", entityType: "domain"},
+			{name: "relation entity", entityType: "relation"},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				meta := "entity: " + tc.entityType + "\nschema: 1\nuri: scio://tags/x\nversion: 1\ncreated: 2026-01-01T00:00:00Z\nlast-update: 2026-01-01T00:00:00Z\nallowed-entities: []\nbroader: []\nnarrower: []"
+				content := entityContent(meta, "")
+				// when
+				result, err := model.ParseTag(content)
+				// then
+				assert.ErrorContains(t, err, "invalid entity type")
+				assert.ErrorContains(t, err, tc.entityType)
+				assert.Nil(t, result)
+			})
+		}
+	})
+
+	t.Run("parses the output of EncodeTag", func(t *testing.T) {
+		// given
+		original := &model.Tag{
+			Entity:          "tag",
+			Schema:          1,
+			URI:             "scio://tags/business-rule",
+			Version:         3,
+			Created:         time.Date(2026, 2, 15, 10, 0, 0, 0, time.UTC),
+			LastUpdate:      time.Date(2026, 2, 19, 14, 30, 0, 0, time.UTC),
+			AllowedEntities: []string{"context", "domain", "concept"},
+			Broader:         []string{"scio://tags/rule"},
+			Narrower:        []string{"scio://tags/payment-rule"},
+			Body:            "All entities that encode a business rule.\n",
+		}
+		encoded, err := model.EncodeTag(original)
+		require.NoError(t, err)
+		// when
+		result, err := model.ParseTag(encoded)
+		// then
+		require.NoError(t, err)
+		assert.Equal(t, original.Entity, result.Entity)
+		assert.Equal(t, original.Schema, result.Schema)
+		assert.Equal(t, original.URI, result.URI)
+		assert.Equal(t, original.Version, result.Version)
+		assert.True(t, original.Created.Equal(result.Created))
+		assert.True(t, original.LastUpdate.Equal(result.LastUpdate))
+		assert.Equal(t, original.AllowedEntities, result.AllowedEntities)
+		assert.Equal(t, original.Broader, result.Broader)
+		assert.Equal(t, original.Narrower, result.Narrower)
+		assert.Equal(t, original.Body, result.Body)
+	})
+
+	t.Run("parses the defaults EncodeTag writes for nil lists", func(t *testing.T) {
+		// given
+		original := &model.Tag{
+			Entity:     "tag",
+			Schema:     1,
+			URI:        "scio://tags/x",
+			Version:    1,
+			Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		}
+		encoded, err := model.EncodeTag(original)
+		require.NoError(t, err)
+		// when
+		result, err := model.ParseTag(encoded)
+		// then
+		require.NoError(t, err)
+		assert.Equal(t, []string{"context", "domain", "concept"}, result.AllowedEntities)
+		assert.Equal(t, []string{}, result.Broader)
+		assert.Equal(t, []string{}, result.Narrower)
+	})
 }
 
-// ---------------------------------------------------------------------------
-// ParseTag — error paths
-// ---------------------------------------------------------------------------
+func TestEncodeTag(t *testing.T) {
+	t.Run("nil allowed-entities defaults to all entity types", func(t *testing.T) {
+		// given
+		tag := &model.Tag{
+			Entity:          "tag",
+			Schema:          1,
+			URI:             "scio://tags/new",
+			Version:         1,
+			Created:         time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			LastUpdate:      time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			AllowedEntities: nil,
+			Broader:         []string{},
+			Narrower:        []string{},
+		}
+		// when
+		result, err := model.EncodeTag(tag)
+		// then
+		assert.NoError(t, err)
+		assert.Contains(t, result, "- context")
+		assert.Contains(t, result, "- domain")
+		assert.Contains(t, result, "- concept")
+	})
 
-func TestParseTag_MissingFrontmatter(t *testing.T) {
-	tests := []struct {
-		name  string
-		input string
-	}{
-		{"empty string", ""},
-		{"no delimiters", "entity: tag\nschema: 1"},
-		{"only opening delimiter", "---\nentity: tag\n"},
-	}
+	t.Run("does not modify the original", func(t *testing.T) {
+		// given
+		tag := &model.Tag{
+			Entity:     "tag",
+			Schema:     1,
+			URI:        "scio://tags/x",
+			Version:    1,
+			Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		}
+		// when
+		_, err := model.EncodeTag(tag)
+		// then
+		assert.NoError(t, err)
+		assert.Nil(t, tag.AllowedEntities)
+		assert.Nil(t, tag.Broader)
+		assert.Nil(t, tag.Narrower)
+	})
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			tag, err := v1.ParseTag(tc.input)
-			assert.Error(t, err)
-			assert.Nil(t, tag)
-			assert.ErrorContains(t, err, "failed to parse tag file")
-		})
-	}
-}
+	t.Run("nil broader defaults to empty list", func(t *testing.T) {
+		// given
+		tag := &model.Tag{
+			Entity:          "tag",
+			Schema:          1,
+			URI:             "scio://tags/x",
+			Version:         1,
+			Created:         time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			LastUpdate:      time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			AllowedEntities: []string{},
+			Broader:         nil,
+			Narrower:        []string{},
+		}
+		// when
+		result, err := model.EncodeTag(tag)
+		// then
+		assert.NoError(t, err)
+		assert.Contains(t, result, "broader: []")
+	})
 
-func TestParseTag_InvalidYAML(t *testing.T) {
-	// given — structurally broken YAML
-	content := tagContent("entity: [\nbad yaml", "")
+	t.Run("nil narrower defaults to empty list", func(t *testing.T) {
+		// given
+		tag := &model.Tag{
+			Entity:          "tag",
+			Schema:          1,
+			URI:             "scio://tags/x",
+			Version:         1,
+			Created:         time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			LastUpdate:      time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			AllowedEntities: []string{},
+			Broader:         []string{},
+			Narrower:        nil,
+		}
+		// when
+		result, err := model.EncodeTag(tag)
+		// then
+		assert.NoError(t, err)
+		assert.Contains(t, result, "narrower: []")
+	})
 
-	// when
-	tag, err := v1.ParseTag(content)
+	t.Run("explicit lists are kept", func(t *testing.T) {
+		// given
+		tag := &model.Tag{
+			Entity:          "tag",
+			Schema:          1,
+			URI:             "scio://tags/discount",
+			Version:         1,
+			Created:         time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			LastUpdate:      time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			AllowedEntities: []string{"concept"},
+			Broader:         []string{"scio://tags/pricing"},
+			Narrower:        []string{"scio://tags/seasonal-discount"},
+		}
+		// when
+		result, err := model.EncodeTag(tag)
+		// then
+		assert.NoError(t, err)
+		assert.Contains(t, result, "- concept")
+		assert.NotContains(t, result, "- context")
+		assert.Contains(t, result, "scio://tags/pricing")
+		assert.Contains(t, result, "scio://tags/seasonal-discount")
+	})
 
-	// then
-	assert.Error(t, err)
-	assert.Nil(t, tag)
-	assert.ErrorContains(t, err, "failed to unmarshal tag metadata")
-}
+	t.Run("body is written after the frontmatter", func(t *testing.T) {
+		// given
+		body := "Human-readable description of the tag.\n"
+		tag := &model.Tag{
+			Entity:          "tag",
+			Schema:          1,
+			URI:             "scio://tags/x",
+			Version:         1,
+			Created:         time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			LastUpdate:      time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			AllowedEntities: []string{},
+			Broader:         []string{},
+			Narrower:        []string{},
+			Body:            body,
+		}
+		// when
+		result, err := model.EncodeTag(tag)
+		// then
+		assert.NoError(t, err)
+		assert.True(t, strings.HasSuffix(result, body))
+	})
 
-func TestParseTag_WrongEntityType(t *testing.T) {
-	tests := []struct {
-		name       string
-		entityType string
-	}{
-		{"concept entity", "concept"},
-		{"context entity", "context"},
-		{"domain entity", "domain"},
-		{"relation entity", "relation"},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			meta := "entity: " + tc.entityType + "\nschema: 1\nuri: scio://tags/x\nversion: 1\ncreated: 2026-01-01T00:00:00Z\nlast-update: 2026-01-01T00:00:00Z\nallowed-entities: []\nbroader: []\nnarrower: []"
-			content := tagContent(meta, "")
-
-			tag, err := v1.ParseTag(content)
-
-			assert.Error(t, err)
-			assert.Nil(t, tag)
-			assert.ErrorContains(t, err, "invalid entity type")
-			assert.ErrorContains(t, err, tc.entityType)
-		})
-	}
-}
-
-// ---------------------------------------------------------------------------
-// EncodeTag — nil-slice defaulting
-// ---------------------------------------------------------------------------
-
-func TestEncodeTag_NilAllowedEntities_DefaultsToAll(t *testing.T) {
-	// given — AllowedEntities is nil
-	tag := &v1.Tag{
-		Entity:          "tag",
-		Schema:          1,
-		URI:             "scio://tags/new",
-		Version:         1,
-		Created:         time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		LastUpdate:      time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		AllowedEntities: nil,
-		Broader:         []string{},
-		Narrower:        []string{},
-	}
-
-	// when
-	encoded, err := v1.EncodeTag(tag)
-
-	// then
-	require.NoError(t, err)
-	assert.Contains(t, encoded, "- context")
-	assert.Contains(t, encoded, "- domain")
-	assert.Contains(t, encoded, "- concept")
-}
-
-func TestEncodeTag_NilAllowedEntities_DoesNotMutateOriginal(t *testing.T) {
-	// given
-	tag := &v1.Tag{
-		Entity:     "tag",
-		Schema:     1,
-		URI:        "scio://tags/x",
-		Version:    1,
-		Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-	}
-
-	// when
-	_, err := v1.EncodeTag(tag)
-
-	// then — original struct must not be modified
-	require.NoError(t, err)
-	assert.Nil(t, tag.AllowedEntities)
-	assert.Nil(t, tag.Broader)
-	assert.Nil(t, tag.Narrower)
-}
-
-func TestEncodeTag_NilBroader_DefaultsToEmpty(t *testing.T) {
-	// given
-	tag := &v1.Tag{
-		Entity:          "tag",
-		Schema:          1,
-		URI:             "scio://tags/x",
-		Version:         1,
-		Created:         time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		LastUpdate:      time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		AllowedEntities: []string{},
-		Broader:         nil,
-		Narrower:        []string{},
-	}
-
-	// when
-	encoded, err := v1.EncodeTag(tag)
-
-	// then — "broader: []" must appear in the encoded output
-	require.NoError(t, err)
-	assert.Contains(t, encoded, "broader: []")
-}
-
-func TestEncodeTag_NilNarrower_DefaultsToEmpty(t *testing.T) {
-	// given
-	tag := &v1.Tag{
-		Entity:          "tag",
-		Schema:          1,
-		URI:             "scio://tags/x",
-		Version:         1,
-		Created:         time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		LastUpdate:      time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		AllowedEntities: []string{},
-		Broader:         []string{},
-		Narrower:        nil,
-	}
-
-	// when
-	encoded, err := v1.EncodeTag(tag)
-
-	// then — "narrower: []" must appear in the encoded output
-	require.NoError(t, err)
-	assert.Contains(t, encoded, "narrower: []")
-}
-
-func TestEncodeTag_ExplicitSlicesPreserved(t *testing.T) {
-	// given — explicit non-nil slices must not be replaced by defaults
-	tag := &v1.Tag{
-		Entity:          "tag",
-		Schema:          1,
-		URI:             "scio://tags/discount",
-		Version:         1,
-		Created:         time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		LastUpdate:      time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		AllowedEntities: []string{"concept"},
-		Broader:         []string{"scio://tags/pricing"},
-		Narrower:        []string{"scio://tags/seasonal-discount"},
-	}
-
-	// when
-	encoded, err := v1.EncodeTag(tag)
-
-	// then
-	require.NoError(t, err)
-	assert.Contains(t, encoded, "- concept")
-	assert.NotContains(t, encoded, "- context")
-	assert.Contains(t, encoded, "scio://tags/pricing")
-	assert.Contains(t, encoded, "scio://tags/seasonal-discount")
-}
-
-func TestEncodeTag_BodyIncluded(t *testing.T) {
-	// given
-	tag := &v1.Tag{
-		Entity:          "tag",
-		Schema:          1,
-		URI:             "scio://tags/x",
-		Version:         1,
-		Created:         time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		LastUpdate:      time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		AllowedEntities: []string{},
-		Broader:         []string{},
-		Narrower:        []string{},
-		Body:            "Human-readable description of the tag.\n",
-	}
-
-	// when
-	encoded, err := v1.EncodeTag(tag)
-
-	// then
-	require.NoError(t, err)
-	assert.True(t, strings.HasSuffix(encoded, "Human-readable description of the tag.\n"))
-}
-
-func TestEncodeTag_OutputStartsWithFrontmatterDelimiter(t *testing.T) {
-	// given
-	tag := &v1.Tag{
-		Entity:     "tag",
-		Schema:     1,
-		URI:        "scio://tags/x",
-		Version:    1,
-		Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-	}
-
-	// when
-	encoded, err := v1.EncodeTag(tag)
-
-	// then
-	require.NoError(t, err)
-	assert.True(t, strings.HasPrefix(encoded, "---\n"))
-}
-
-// ---------------------------------------------------------------------------
-// Round-trip: EncodeTag → ParseTag
-// ---------------------------------------------------------------------------
-
-func TestEncodeTag_ParseTag_RoundTrip(t *testing.T) {
-	// given
-	original := &v1.Tag{
-		Entity:          "tag",
-		Schema:          1,
-		URI:             "scio://tags/business-rule",
-		Version:         3,
-		Created:         time.Date(2026, 2, 15, 10, 0, 0, 0, time.UTC),
-		LastUpdate:      time.Date(2026, 2, 19, 14, 30, 0, 0, time.UTC),
-		AllowedEntities: []string{"context", "domain", "concept"},
-		Broader:         []string{"scio://tags/rule"},
-		Narrower:        []string{"scio://tags/payment-rule"},
-		Body:            "All entities that encode a business rule.\n",
-	}
-
-	// when
-	encoded, err := v1.EncodeTag(original)
-	require.NoError(t, err)
-
-	parsed, err := v1.ParseTag(encoded)
-
-	// then
-	require.NoError(t, err)
-	require.NotNil(t, parsed)
-	assert.Equal(t, original.Entity, parsed.Entity)
-	assert.Equal(t, original.Schema, parsed.Schema)
-	assert.Equal(t, original.URI, parsed.URI)
-	assert.Equal(t, original.Version, parsed.Version)
-	assert.True(t, original.Created.Equal(parsed.Created))
-	assert.True(t, original.LastUpdate.Equal(parsed.LastUpdate))
-	assert.Equal(t, original.AllowedEntities, parsed.AllowedEntities)
-	assert.Equal(t, original.Broader, parsed.Broader)
-	assert.Equal(t, original.Narrower, parsed.Narrower)
-	assert.Equal(t, original.Body, parsed.Body)
-}
-
-func TestEncodeTag_ParseTag_NilSlicesRoundTrip(t *testing.T) {
-	// given — nil slices trigger defaulting; verify the encoded defaults round-trip cleanly
-	original := &v1.Tag{
-		Entity:     "tag",
-		Schema:     1,
-		URI:        "scio://tags/x",
-		Version:    1,
-		Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		// AllowedEntities, Broader, Narrower all nil → defaults applied during encode
-	}
-
-	// when
-	encoded, err := v1.EncodeTag(original)
-	require.NoError(t, err)
-
-	parsed, err := v1.ParseTag(encoded)
-
-	// then — defaults applied during encode must survive the parse
-	require.NoError(t, err)
-	assert.Equal(t, []string{"context", "domain", "concept"}, parsed.AllowedEntities)
-	assert.Equal(t, []string{}, parsed.Broader)
-	assert.Equal(t, []string{}, parsed.Narrower)
+	t.Run("output starts with the frontmatter delimiter", func(t *testing.T) {
+		// given
+		tag := &model.Tag{
+			Entity:     "tag",
+			Schema:     1,
+			URI:        "scio://tags/x",
+			Version:    1,
+			Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		}
+		// when
+		result, err := model.EncodeTag(tag)
+		// then
+		assert.NoError(t, err)
+		assert.True(t, strings.HasPrefix(result, "---\n"))
+	})
 }

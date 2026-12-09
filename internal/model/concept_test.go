@@ -10,13 +10,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ---------------------------------------------------------------------------
-// ParseConcept — happy paths
-// ---------------------------------------------------------------------------
-
-func TestParseConcept_ValidConcept(t *testing.T) {
-	// given
-	meta := `entity: concept
+func TestParseConcept(t *testing.T) {
+	t.Run("valid concept", func(t *testing.T) {
+		// given
+		meta := `entity: concept
 schema: 1
 uri: scio://contexts/ecommerce/domains/business-rules/concepts/discount-calculation
 name: Discount Calculation
@@ -32,33 +29,32 @@ relations:
 sources:
     - type: file
       href: src/pricing/discount.go`
-	content := entityContent(meta, "")
+		content := entityContent(meta, "")
+		// when
+		result, err := model.ParseConcept(content)
+		// then
+		require.NoError(t, err)
+		assert.Equal(t, "concept", result.Entity)
+		assert.Equal(t, 1, result.Schema)
+		assert.Equal(t, "scio://contexts/ecommerce/domains/business-rules/concepts/discount-calculation", result.URI)
+		assert.Equal(t, "Discount Calculation", result.Name)
+		assert.Equal(t, 3, result.Version)
+		assert.True(t, result.Created.Equal(time.Date(2026, 2, 15, 10, 0, 0, 0, time.UTC)))
+		assert.True(t, result.LastUpdate.Equal(time.Date(2026, 2, 19, 14, 30, 0, 0, time.UTC)))
+		assert.Equal(t, []string{"scio://tags/business-rule", "scio://tags/pricing"}, result.Tags)
+		expectedRelations := []model.RelationRef{
+			{Type: "scio://relations/implements", Target: "scio://contexts/ecommerce/domains/policies/concepts/pricing-policy"},
+		}
+		assert.Equal(t, expectedRelations, result.Relations)
+		expectedSources := []model.Source{
+			{Type: "file", Href: "src/pricing/discount.go"},
+		}
+		assert.Equal(t, expectedSources, result.Sources)
+	})
 
-	// when
-	c, err := model.ParseConcept(content)
-
-	// then
-	require.NoError(t, err)
-	require.NotNil(t, c)
-	assert.Equal(t, "concept", c.Entity)
-	assert.Equal(t, 1, c.Schema)
-	assert.Equal(t, "scio://contexts/ecommerce/domains/business-rules/concepts/discount-calculation", c.URI)
-	assert.Equal(t, "Discount Calculation", c.Name)
-	assert.Equal(t, 3, c.Version)
-	assert.True(t, c.Created.Equal(time.Date(2026, 2, 15, 10, 0, 0, 0, time.UTC)))
-	assert.True(t, c.LastUpdate.Equal(time.Date(2026, 2, 19, 14, 30, 0, 0, time.UTC)))
-	assert.Equal(t, []string{"scio://tags/business-rule", "scio://tags/pricing"}, c.Tags)
-	require.Len(t, c.Relations, 1)
-	assert.Equal(t, "scio://relations/implements", c.Relations[0].Type)
-	assert.Equal(t, "scio://contexts/ecommerce/domains/policies/concepts/pricing-policy", c.Relations[0].Target)
-	require.Len(t, c.Sources, 1)
-	assert.Equal(t, "file", c.Sources[0].Type)
-	assert.Equal(t, "src/pricing/discount.go", c.Sources[0].Href)
-}
-
-func TestParseConcept_BodyIsExtracted(t *testing.T) {
-	// given
-	meta := `entity: concept
+	t.Run("body is extracted", func(t *testing.T) {
+		// given
+		meta := `entity: concept
 schema: 1
 uri: scio://contexts/ecommerce/domains/business-rules/concepts/discount-calculation
 name: Discount Calculation
@@ -68,20 +64,18 @@ last-update: 2026-01-01T00:00:00Z
 tags: []
 relations: []
 sources: []`
-	body := "Business logic for calculating tiered discounts based on order total.\n"
-	content := entityContent(meta, body)
+		body := "Business logic for calculating tiered discounts based on order total.\n"
+		content := entityContent(meta, body)
+		// when
+		result, err := model.ParseConcept(content)
+		// then
+		require.NoError(t, err)
+		assert.Equal(t, body, result.Body)
+	})
 
-	// when
-	c, err := model.ParseConcept(content)
-
-	// then
-	require.NoError(t, err)
-	assert.Equal(t, body, c.Body)
-}
-
-func TestParseConcept_EmptyTagsRelationsSources(t *testing.T) {
-	// given — explicit empty lists
-	meta := `entity: concept
+	t.Run("empty tags, relations and sources", func(t *testing.T) {
+		// given
+		meta := `entity: concept
 schema: 1
 uri: scio://contexts/ecommerce/domains/business-rules/concepts/discount-calculation
 name: Discount Calculation
@@ -91,21 +85,19 @@ last-update: 2026-01-01T00:00:00Z
 tags: []
 relations: []
 sources: []`
-	content := entityContent(meta, "")
+		content := entityContent(meta, "")
+		// when
+		result, err := model.ParseConcept(content)
+		// then
+		require.NoError(t, err)
+		assert.Empty(t, result.Tags)
+		assert.Empty(t, result.Relations)
+		assert.Empty(t, result.Sources)
+	})
 
-	// when
-	c, err := model.ParseConcept(content)
-
-	// then
-	require.NoError(t, err)
-	assert.Empty(t, c.Tags)
-	assert.Empty(t, c.Relations)
-	assert.Empty(t, c.Sources)
-}
-
-func TestParseConcept_MultipleSources(t *testing.T) {
-	// given
-	meta := `entity: concept
+	t.Run("multiple sources", func(t *testing.T) {
+		// given
+		meta := `entity: concept
 schema: 1
 uri: scio://contexts/ecommerce/domains/business-rules/concepts/discount-calculation
 name: Discount Calculation
@@ -119,316 +111,283 @@ sources:
       href: src/pricing/discount.go
     - type: url
       href: https://wiki.internal/discount`
-	content := entityContent(meta, "")
-
-	// when
-	c, err := model.ParseConcept(content)
-
-	// then
-	require.NoError(t, err)
-	require.Len(t, c.Sources, 2)
-	assert.Equal(t, "file", c.Sources[0].Type)
-	assert.Equal(t, "src/pricing/discount.go", c.Sources[0].Href)
-	assert.Equal(t, "url", c.Sources[1].Type)
-	assert.Equal(t, "https://wiki.internal/discount", c.Sources[1].Href)
-}
-
-// ---------------------------------------------------------------------------
-// ParseConcept — error paths
-// ---------------------------------------------------------------------------
-
-func TestParseConcept_MissingFrontmatter(t *testing.T) {
-	tests := []struct {
-		name  string
-		input string
-	}{
-		{"empty string", ""},
-		{"no delimiters", "entity: concept\nschema: 1"},
-		{"only opening delimiter", "---\nentity: concept\n"},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			c, err := model.ParseConcept(tc.input)
-			assert.Error(t, err)
-			assert.Nil(t, c)
-			assert.ErrorContains(t, err, "failed to parse concept file")
-		})
-	}
-}
-
-func TestParseConcept_InvalidYAML(t *testing.T) {
-	// given
-	content := entityContent("entity: [\nbad yaml", "")
-
-	// when
-	c, err := model.ParseConcept(content)
-
-	// then
-	assert.Error(t, err)
-	assert.Nil(t, c)
-	assert.ErrorContains(t, err, "failed to unmarshal concept metadata")
-}
-
-func TestParseConcept_WrongEntityType(t *testing.T) {
-	tests := []struct {
-		name       string
-		entityType string
-	}{
-		{"tag entity", "tag"},
-		{"context entity", "context"},
-		{"domain entity", "domain"},
-		{"relation entity", "relation"},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			meta := "entity: " + tc.entityType + "\nschema: 1\nuri: scio://contexts/x/domains/y/concepts/z\nname: Z\nversion: 1\ncreated: 2026-01-01T00:00:00Z\nlast-update: 2026-01-01T00:00:00Z\ntags: []\nrelations: []\nsources: []"
-			content := entityContent(meta, "")
-
-			c, err := model.ParseConcept(content)
-
-			assert.Error(t, err)
-			assert.Nil(t, c)
-			assert.ErrorContains(t, err, "invalid entity type")
-			assert.ErrorContains(t, err, tc.entityType)
-		})
-	}
-}
-
-// ---------------------------------------------------------------------------
-// EncodeConcept — nil-slice defaulting
-// ---------------------------------------------------------------------------
-
-func TestEncodeConcept_NilTags_DefaultsToEmpty(t *testing.T) {
-	// given
-	c := &model.Concept{
-		Entity:     "concept",
-		Schema:     1,
-		URI:        "scio://contexts/x/domains/y/concepts/z",
-		Name:       "Z",
-		Version:    1,
-		Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		Tags:       nil,
-		Relations:  []model.RelationRef{},
-		Sources:    []model.Source{},
-	}
-
-	// when
-	encoded, err := model.EncodeConcept(c)
-
-	// then
-	require.NoError(t, err)
-	assert.Contains(t, encoded, "tags: []")
-}
-
-func TestEncodeConcept_NilRelations_DefaultsToEmpty(t *testing.T) {
-	// given
-	c := &model.Concept{
-		Entity:     "concept",
-		Schema:     1,
-		URI:        "scio://contexts/x/domains/y/concepts/z",
-		Name:       "Z",
-		Version:    1,
-		Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		Tags:       []string{},
-		Relations:  nil,
-		Sources:    []model.Source{},
-	}
-
-	// when
-	encoded, err := model.EncodeConcept(c)
-
-	// then
-	require.NoError(t, err)
-	assert.Contains(t, encoded, "relations: []")
-}
-
-func TestEncodeConcept_NilSources_DefaultsToEmpty(t *testing.T) {
-	// given
-	c := &model.Concept{
-		Entity:     "concept",
-		Schema:     1,
-		URI:        "scio://contexts/x/domains/y/concepts/z",
-		Name:       "Z",
-		Version:    1,
-		Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		Tags:       []string{},
-		Relations:  []model.RelationRef{},
-		Sources:    nil,
-	}
-
-	// when
-	encoded, err := model.EncodeConcept(c)
-
-	// then
-	require.NoError(t, err)
-	assert.Contains(t, encoded, "sources: []")
-}
-
-func TestEncodeConcept_DoesNotMutateOriginal(t *testing.T) {
-	// given
-	c := &model.Concept{
-		Entity:     "concept",
-		Schema:     1,
-		URI:        "scio://contexts/x/domains/y/concepts/z",
-		Name:       "Z",
-		Version:    1,
-		Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		// Tags, Relations, Sources all nil
-	}
-
-	// when
-	_, err := model.EncodeConcept(c)
-
-	// then
-	require.NoError(t, err)
-	assert.Nil(t, c.Tags)
-	assert.Nil(t, c.Relations)
-	assert.Nil(t, c.Sources)
-}
-
-func TestEncodeConcept_ExplicitSlicesPreserved(t *testing.T) {
-	// given
-	c := &model.Concept{
-		Entity:     "concept",
-		Schema:     1,
-		URI:        "scio://contexts/x/domains/y/concepts/z",
-		Name:       "Z",
-		Version:    1,
-		Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		Tags:       []string{"scio://tags/business-rule"},
-		Relations:  []model.RelationRef{{Type: "scio://relations/implements", Target: "scio://contexts/x/domains/y/concepts/policy"}},
-		Sources:    []model.Source{{Type: "file", Href: "src/discount.go"}},
-	}
-
-	// when
-	encoded, err := model.EncodeConcept(c)
-
-	// then
-	require.NoError(t, err)
-	assert.Contains(t, encoded, "scio://tags/business-rule")
-	assert.Contains(t, encoded, "scio://relations/implements")
-	assert.Contains(t, encoded, "src/discount.go")
-}
-
-func TestEncodeConcept_BodyIncluded(t *testing.T) {
-	// given
-	c := &model.Concept{
-		Entity:     "concept",
-		Schema:     1,
-		URI:        "scio://contexts/x/domains/y/concepts/z",
-		Name:       "Z",
-		Version:    1,
-		Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		Tags:       []string{},
-		Relations:  []model.RelationRef{},
-		Sources:    []model.Source{},
-		Body:       "Business logic for calculating tiered discounts.\n",
-	}
-
-	// when
-	encoded, err := model.EncodeConcept(c)
-
-	// then
-	require.NoError(t, err)
-	assert.True(t, strings.HasSuffix(encoded, "Business logic for calculating tiered discounts.\n"))
-}
-
-func TestEncodeConcept_OutputStartsWithFrontmatterDelimiter(t *testing.T) {
-	// given
-	c := &model.Concept{
-		Entity:     "concept",
-		Schema:     1,
-		URI:        "scio://contexts/x/domains/y/concepts/z",
-		Name:       "Z",
-		Version:    1,
-		Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-	}
-
-	// when
-	encoded, err := model.EncodeConcept(c)
-
-	// then
-	require.NoError(t, err)
-	assert.True(t, strings.HasPrefix(encoded, "---\n"))
-}
-
-// ---------------------------------------------------------------------------
-// Round-trip: EncodeConcept → ParseConcept
-// ---------------------------------------------------------------------------
-
-func TestEncodeConcept_ParseConcept_RoundTrip(t *testing.T) {
-	// given
-	original := &model.Concept{
-		Entity:     "concept",
-		Schema:     1,
-		URI:        "scio://contexts/ecommerce/domains/business-rules/concepts/discount-calculation",
-		Name:       "Discount Calculation",
-		Version:    3,
-		Created:    time.Date(2026, 2, 15, 10, 0, 0, 0, time.UTC),
-		LastUpdate: time.Date(2026, 2, 19, 14, 30, 0, 0, time.UTC),
-		Tags:       []string{"scio://tags/business-rule", "scio://tags/pricing"},
-		Relations: []model.RelationRef{
-			{Type: "scio://relations/implements", Target: "scio://contexts/ecommerce/domains/policies/concepts/pricing-policy"},
-		},
-		Sources: []model.Source{
+		content := entityContent(meta, "")
+		// when
+		result, err := model.ParseConcept(content)
+		// then
+		require.NoError(t, err)
+		expected := []model.Source{
 			{Type: "file", Href: "src/pricing/discount.go"},
-		},
-		Body: "Business logic for calculating tiered discounts based on order total.\n",
-	}
+			{Type: "url", Href: "https://wiki.internal/discount"},
+		}
+		assert.Equal(t, expected, result.Sources)
+	})
 
-	// when
-	encoded, err := model.EncodeConcept(original)
-	require.NoError(t, err)
+	t.Run("missing frontmatter", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+		}{
+			{name: "empty string", input: ""},
+			{name: "no delimiters", input: "entity: concept\nschema: 1"},
+			{name: "only opening delimiter", input: "---\nentity: concept\n"},
+		}
 
-	parsed, err := model.ParseConcept(encoded)
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				input := tc.input
+				// when
+				result, err := model.ParseConcept(input)
+				// then
+				assert.ErrorContains(t, err, "failed to parse concept file")
+				assert.Nil(t, result)
+			})
+		}
+	})
 
-	// then
-	require.NoError(t, err)
-	require.NotNil(t, parsed)
-	assert.Equal(t, original.Entity, parsed.Entity)
-	assert.Equal(t, original.Schema, parsed.Schema)
-	assert.Equal(t, original.URI, parsed.URI)
-	assert.Equal(t, original.Name, parsed.Name)
-	assert.Equal(t, original.Version, parsed.Version)
-	assert.True(t, original.Created.Equal(parsed.Created))
-	assert.True(t, original.LastUpdate.Equal(parsed.LastUpdate))
-	assert.Equal(t, original.Tags, parsed.Tags)
-	assert.Equal(t, original.Relations, parsed.Relations)
-	assert.Equal(t, original.Sources, parsed.Sources)
-	assert.Equal(t, original.Body, parsed.Body)
+	t.Run("invalid yaml", func(t *testing.T) {
+		// given
+		content := entityContent("entity: [\nbad yaml", "")
+		// when
+		result, err := model.ParseConcept(content)
+		// then
+		assert.ErrorContains(t, err, "failed to unmarshal concept metadata")
+		assert.Nil(t, result)
+	})
+
+	t.Run("wrong entity type", func(t *testing.T) {
+		tests := []struct {
+			name       string
+			entityType string
+		}{
+			{name: "tag entity", entityType: "tag"},
+			{name: "context entity", entityType: "context"},
+			{name: "domain entity", entityType: "domain"},
+			{name: "relation entity", entityType: "relation"},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				meta := "entity: " + tc.entityType + "\nschema: 1\nuri: scio://contexts/x/domains/y/concepts/z\nname: Z\nversion: 1\ncreated: 2026-01-01T00:00:00Z\nlast-update: 2026-01-01T00:00:00Z\ntags: []\nrelations: []\nsources: []"
+				content := entityContent(meta, "")
+				// when
+				result, err := model.ParseConcept(content)
+				// then
+				assert.ErrorContains(t, err, "invalid entity type")
+				assert.ErrorContains(t, err, tc.entityType)
+				assert.Nil(t, result)
+			})
+		}
+	})
+
+	t.Run("parses the output of EncodeConcept", func(t *testing.T) {
+		// given
+		original := &model.Concept{
+			Entity:     "concept",
+			Schema:     1,
+			URI:        "scio://contexts/ecommerce/domains/business-rules/concepts/discount-calculation",
+			Name:       "Discount Calculation",
+			Version:    3,
+			Created:    time.Date(2026, 2, 15, 10, 0, 0, 0, time.UTC),
+			LastUpdate: time.Date(2026, 2, 19, 14, 30, 0, 0, time.UTC),
+			Tags:       []string{"scio://tags/business-rule", "scio://tags/pricing"},
+			Relations: []model.RelationRef{
+				{Type: "scio://relations/implements", Target: "scio://contexts/ecommerce/domains/policies/concepts/pricing-policy"},
+			},
+			Sources: []model.Source{
+				{Type: "file", Href: "src/pricing/discount.go"},
+			},
+			Body: "Business logic for calculating tiered discounts based on order total.\n",
+		}
+		encoded, err := model.EncodeConcept(original)
+		require.NoError(t, err)
+		// when
+		result, err := model.ParseConcept(encoded)
+		// then
+		require.NoError(t, err)
+		assert.Equal(t, original.Entity, result.Entity)
+		assert.Equal(t, original.Schema, result.Schema)
+		assert.Equal(t, original.URI, result.URI)
+		assert.Equal(t, original.Name, result.Name)
+		assert.Equal(t, original.Version, result.Version)
+		assert.True(t, original.Created.Equal(result.Created))
+		assert.True(t, original.LastUpdate.Equal(result.LastUpdate))
+		assert.Equal(t, original.Tags, result.Tags)
+		assert.Equal(t, original.Relations, result.Relations)
+		assert.Equal(t, original.Sources, result.Sources)
+		assert.Equal(t, original.Body, result.Body)
+	})
+
+	t.Run("parses the defaults EncodeConcept writes for nil lists", func(t *testing.T) {
+		// given
+		original := &model.Concept{
+			Entity:     "concept",
+			Schema:     1,
+			URI:        "scio://contexts/x/domains/y/concepts/z",
+			Name:       "Z",
+			Version:    1,
+			Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		}
+		encoded, err := model.EncodeConcept(original)
+		require.NoError(t, err)
+		// when
+		result, err := model.ParseConcept(encoded)
+		// then
+		require.NoError(t, err)
+		assert.Empty(t, result.Tags)
+		assert.Empty(t, result.Relations)
+		assert.Empty(t, result.Sources)
+	})
 }
 
-func TestEncodeConcept_ParseConcept_NilSlicesRoundTrip(t *testing.T) {
-	// given
-	original := &model.Concept{
-		Entity:     "concept",
-		Schema:     1,
-		URI:        "scio://contexts/x/domains/y/concepts/z",
-		Name:       "Z",
-		Version:    1,
-		Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		// Tags, Relations, Sources all nil
-	}
+func TestEncodeConcept(t *testing.T) {
+	t.Run("nil tags defaults to empty list", func(t *testing.T) {
+		// given
+		concept := &model.Concept{
+			Entity:     "concept",
+			Schema:     1,
+			URI:        "scio://contexts/x/domains/y/concepts/z",
+			Name:       "Z",
+			Version:    1,
+			Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			Tags:       nil,
+			Relations:  []model.RelationRef{},
+			Sources:    []model.Source{},
+		}
+		// when
+		result, err := model.EncodeConcept(concept)
+		// then
+		assert.NoError(t, err)
+		assert.Contains(t, result, "tags: []")
+	})
 
-	// when
-	encoded, err := model.EncodeConcept(original)
-	require.NoError(t, err)
+	t.Run("nil relations defaults to empty list", func(t *testing.T) {
+		// given
+		concept := &model.Concept{
+			Entity:     "concept",
+			Schema:     1,
+			URI:        "scio://contexts/x/domains/y/concepts/z",
+			Name:       "Z",
+			Version:    1,
+			Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			Tags:       []string{},
+			Relations:  nil,
+			Sources:    []model.Source{},
+		}
+		// when
+		result, err := model.EncodeConcept(concept)
+		// then
+		assert.NoError(t, err)
+		assert.Contains(t, result, "relations: []")
+	})
 
-	parsed, err := model.ParseConcept(encoded)
+	t.Run("nil sources defaults to empty list", func(t *testing.T) {
+		// given
+		concept := &model.Concept{
+			Entity:     "concept",
+			Schema:     1,
+			URI:        "scio://contexts/x/domains/y/concepts/z",
+			Name:       "Z",
+			Version:    1,
+			Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			Tags:       []string{},
+			Relations:  []model.RelationRef{},
+			Sources:    nil,
+		}
+		// when
+		result, err := model.EncodeConcept(concept)
+		// then
+		assert.NoError(t, err)
+		assert.Contains(t, result, "sources: []")
+	})
 
-	// then
-	require.NoError(t, err)
-	assert.Empty(t, parsed.Tags)
-	assert.Empty(t, parsed.Relations)
-	assert.Empty(t, parsed.Sources)
+	t.Run("does not modify the original", func(t *testing.T) {
+		// given
+		concept := &model.Concept{
+			Entity:     "concept",
+			Schema:     1,
+			URI:        "scio://contexts/x/domains/y/concepts/z",
+			Name:       "Z",
+			Version:    1,
+			Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		}
+		// when
+		_, err := model.EncodeConcept(concept)
+		// then
+		assert.NoError(t, err)
+		assert.Nil(t, concept.Tags)
+		assert.Nil(t, concept.Relations)
+		assert.Nil(t, concept.Sources)
+	})
+
+	t.Run("explicit lists are kept", func(t *testing.T) {
+		// given
+		concept := &model.Concept{
+			Entity:     "concept",
+			Schema:     1,
+			URI:        "scio://contexts/x/domains/y/concepts/z",
+			Name:       "Z",
+			Version:    1,
+			Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			Tags:       []string{"scio://tags/business-rule"},
+			Relations:  []model.RelationRef{{Type: "scio://relations/implements", Target: "scio://contexts/x/domains/y/concepts/policy"}},
+			Sources:    []model.Source{{Type: "file", Href: "src/discount.go"}},
+		}
+		// when
+		result, err := model.EncodeConcept(concept)
+		// then
+		assert.NoError(t, err)
+		assert.Contains(t, result, "scio://tags/business-rule")
+		assert.Contains(t, result, "scio://relations/implements")
+		assert.Contains(t, result, "src/discount.go")
+	})
+
+	t.Run("body is written after the frontmatter", func(t *testing.T) {
+		// given
+		body := "Business logic for calculating tiered discounts.\n"
+		concept := &model.Concept{
+			Entity:     "concept",
+			Schema:     1,
+			URI:        "scio://contexts/x/domains/y/concepts/z",
+			Name:       "Z",
+			Version:    1,
+			Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			Tags:       []string{},
+			Relations:  []model.RelationRef{},
+			Sources:    []model.Source{},
+			Body:       body,
+		}
+		// when
+		result, err := model.EncodeConcept(concept)
+		// then
+		assert.NoError(t, err)
+		assert.True(t, strings.HasSuffix(result, body))
+	})
+
+	t.Run("output starts with the frontmatter delimiter", func(t *testing.T) {
+		// given
+		concept := &model.Concept{
+			Entity:     "concept",
+			Schema:     1,
+			URI:        "scio://contexts/x/domains/y/concepts/z",
+			Name:       "Z",
+			Version:    1,
+			Created:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			LastUpdate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		}
+		// when
+		result, err := model.EncodeConcept(concept)
+		// then
+		assert.NoError(t, err)
+		assert.True(t, strings.HasPrefix(result, "---\n"))
+	})
 }
