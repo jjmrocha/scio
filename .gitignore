@@ -37,3 +37,4 @@ go.work.sum
 # Claude Code
 /.serena
 CLAUDE.md
+/mcp-business-knowledge-spec.md
