@@ -31,8 +31,8 @@ go.work.sum
 .idea/
 # .vscode/
 
-# knowledge-mcp binary
-/knowledge-mcp
+# Build output (make build)
+/bin
 
 # Claude Code
 /.serena

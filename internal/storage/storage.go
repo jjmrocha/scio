@@ -27,7 +27,7 @@ func SaveFile(rootDir string, u *uri.URI, content []byte) error {
 
 func ReadFile(rootDir string, u *uri.URI) ([]byte, error) {
 	fileName := FileName(rootDir, u)
-	return os.ReadFile(fileName) //nolint:gosec
+	return os.ReadFile(fileName) //nolint:gosec // the path is built from a parsed scio URI, whose slugs allow only a-z, 0-9 and '-'
 }
 
 func DeleteFile(rootDir string, u *uri.URI) error {
