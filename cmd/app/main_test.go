@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -66,6 +68,92 @@ func TestRun(t *testing.T) {
 		// then
 		assert.Error(t, err)
 	})
+
+	t.Run("first start indexes the entity files", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustWriteFile(t, root, "tags/critical.md", "---\nentity: tag\nuri: scio://tags/critical\n---\n")
+		mustWriteFile(t, root, "contexts/shop/context.md", "---\nentity: context\nuri: scio://contexts/shop\nname: Shop\n---\n")
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		done := startRun(t.Context(), root, serverTransport)
+		client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0"}, nil)
+		// when
+		result, err := client.Connect(t.Context(), clientTransport, nil)
+		// then
+		require.NoError(t, err)
+		require.NoError(t, result.Close())
+		assert.NoError(t, <-done)
+		assert.Equal(t, 2, mustCountEntities(t, filepath.Join(root, "knowledge.db")))
+	})
+
+	t.Run("first start with a bad file fails and leaves no index", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustWriteFile(t, root, "tags/broken.md", "just text\n")
+		serverTransport, _ := mcp.NewInMemoryTransports()
+		// when
+		err := run(t.Context(), root, serverTransport)
+		// then
+		assert.ErrorContains(t, err, "tags/broken.md")
+		_, statErr := os.Stat(filepath.Join(root, "knowledge.db"))
+		assert.ErrorIs(t, statErr, fs.ErrNotExist)
+	})
+
+	t.Run("existing index skips the scan", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustRunOnce(t, root)
+		mustWriteFile(t, root, "tags/broken.md", "just text\n")
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		done := startRun(t.Context(), root, serverTransport)
+		client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0"}, nil)
+		// when
+		result, err := client.Connect(t.Context(), clientTransport, nil)
+		// then
+		require.NoError(t, err)
+		require.NoError(t, result.Close())
+		assert.NoError(t, <-done)
+		assert.Equal(t, 0, mustCountEntities(t, filepath.Join(root, "knowledge.db")))
+	})
+}
+
+func mustRunOnce(t testing.TB, root string) {
+	t.Helper()
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	done := startRun(t.Context(), root, serverTransport)
+	session := mustConnect(t, clientTransport)
+	if err := session.Close(); err != nil {
+		t.Fatalf("closing the client session: unexpected error: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("run: unexpected error: %v", err)
+	}
+}
+
+func mustWriteFile(t testing.TB, rootDir, relPath, content string) {
+	t.Helper()
+	fileName := filepath.Join(rootDir, filepath.FromSlash(relPath))
+	if err := os.MkdirAll(filepath.Dir(fileName), 0o750); err != nil {
+		t.Fatalf("creating the folder for %s: unexpected error: %v", relPath, err)
+	}
+	if err := os.WriteFile(fileName, []byte(content), 0o600); err != nil {
+		t.Fatalf("writing %s: unexpected error: %v", relPath, err)
+	}
+}
+
+func mustCountEntities(t testing.TB, path string) int {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("sql.Open(%q): unexpected error: %v", path, err)
+	}
+	defer func() { _ = db.Close() }()
+
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM entities").Scan(&count); err != nil {
+		t.Fatalf("counting entities: unexpected error: %v", err)
+	}
+	return count
 }
 
 func startRun(ctx context.Context, root string, transport mcp.Transport) <-chan error {

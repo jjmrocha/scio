@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jjmrocha/scio/internal/index"
+	"github.com/jjmrocha/scio/internal/storage"
+	"github.com/jjmrocha/scio/internal/uri"
 )
 
 var expectedTables = []string{
@@ -124,4 +126,104 @@ func mustJournalMode(t testing.TB, path string) string {
 		t.Fatalf("reading journal mode: unexpected error: %v", err)
 	}
 	return mode
+}
+
+func TestAddEntities(t *testing.T) {
+	t.Run("records each entity", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		entities := []storage.EntityFile{
+			{URI: mustParseURI(t, "scio://tags/critical"), Path: "tags/critical.md"},
+			{URI: mustParseURI(t, "scio://contexts/shop"), Name: "Shop", Path: "contexts/shop/context.md"},
+		}
+		// when
+		err := idx.AddEntities(entities)
+		// then
+		assert.NoError(t, err)
+		require.NoError(t, idx.Close())
+		expected := []entityRow{
+			{uri: "scio://tags/critical", entityType: "tag", path: "tags/critical.md"},
+			{uri: "scio://contexts/shop", entityType: "context", name: sql.NullString{String: "Shop", Valid: true}, path: "contexts/shop/context.md"},
+		}
+		assert.ElementsMatch(t, expected, mustEntityRows(t, path))
+	})
+
+	t.Run("empty list records nothing", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		entities := []storage.EntityFile{}
+		// when
+		err := idx.AddEntities(entities)
+		// then
+		assert.NoError(t, err)
+		require.NoError(t, idx.Close())
+		assert.Empty(t, mustEntityRows(t, path))
+	})
+
+	t.Run("same address twice records nothing", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		entities := []storage.EntityFile{
+			{URI: mustParseURI(t, "scio://tags/critical"), Path: "tags/critical.md"},
+			{URI: mustParseURI(t, "scio://tags/critical"), Path: "tags/critical.md"},
+		}
+		// when
+		err := idx.AddEntities(entities)
+		// then
+		assert.ErrorContains(t, err, "scio://tags/critical")
+		require.NoError(t, idx.Close())
+		assert.Empty(t, mustEntityRows(t, path))
+	})
+}
+
+type entityRow struct {
+	uri        string
+	entityType string
+	name       sql.NullString
+	path       string
+}
+
+func mustOpen(t testing.TB, path string) *index.Index {
+	t.Helper()
+	idx, err := index.Open(path)
+	if err != nil {
+		t.Fatalf("index.Open(%q): unexpected error: %v", path, err)
+	}
+	return idx
+}
+
+func mustParseURI(t testing.TB, raw string) *uri.URI {
+	t.Helper()
+	u, err := uri.Parse(raw)
+	if err != nil {
+		t.Fatalf("uri.Parse(%q): unexpected error: %v", raw, err)
+	}
+	return u
+}
+
+func mustEntityRows(t testing.TB, path string) []entityRow {
+	t.Helper()
+	db := mustOpenDB(t, path)
+
+	rows, err := db.Query("SELECT uri, entity_type, name, file_path FROM entities")
+	if err != nil {
+		t.Fatalf("reading entities: unexpected error: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var result []entityRow
+	for rows.Next() {
+		var row entityRow
+		if err := rows.Scan(&row.uri, &row.entityType, &row.name, &row.path); err != nil {
+			t.Fatalf("reading an entity: unexpected error: %v", err)
+		}
+		result = append(result, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading entities: unexpected error: %v", err)
+	}
+	return result
 }

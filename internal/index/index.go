@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
+
+	"github.com/jjmrocha/scio/internal/storage"
 )
 
 const memoryPath = ":memory:"
@@ -48,4 +50,30 @@ func createTables(db *sql.DB) error {
 
 	_, err := db.Exec(schema)
 	return err
+}
+
+func (i *Index) AddEntities(entities []storage.EntityFile) error {
+	tx, err := i.db.Begin()
+	if err != nil {
+		return fmt.Errorf("failed to start a transaction: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare("INSERT INTO entities (uri, entity_type, name, file_path) VALUES (?, ?, ?, ?)")
+	if err != nil {
+		return fmt.Errorf("failed to prepare the entity insert: %w", err)
+	}
+
+	defer func() { _ = stmt.Close() }()
+
+	for _, e := range entities {
+		name := sql.NullString{String: e.Name, Valid: e.Name != ""}
+
+		if _, err := stmt.Exec(e.URI.Raw, e.URI.Entity, name, e.Path); err != nil {
+			return fmt.Errorf("failed to record %s: %w", e.URI, err)
+		}
+	}
+
+	return tx.Commit()
 }

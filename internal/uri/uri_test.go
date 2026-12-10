@@ -79,6 +79,12 @@ func TestParse(t *testing.T) {
 				expectedEntity: model.EntityTypeTag,
 				expectedSlug:   "rule-v2",
 			},
+			{
+				name:           "slug starting with a digit",
+				input:          "scio://tags/2fa",
+				expectedEntity: model.EntityTypeTag,
+				expectedSlug:   "2fa",
+			},
 		}
 
 		for _, tc := range tests {
@@ -106,6 +112,7 @@ func TestParse(t *testing.T) {
 			"scio://tags/UPPERCASE",
 			"scio://tags/has space",
 			"scio://tags/has_underscore",
+			"scio://tags/-starts-with-hyphen",
 			"http://tags/wrong-scheme",
 			"scio://contexts/",
 			"scio://contexts/ecommerce/",

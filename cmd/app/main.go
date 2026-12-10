@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"os/signal"
@@ -53,7 +54,7 @@ func run(ctx context.Context, root string, transport mcp.Transport) error {
 		return fmt.Errorf("failed to create the root folders: %w", err)
 	}
 
-	idx, err := index.Open(filepath.Join(root, "knowledge.db"))
+	idx, err := openIndex(root)
 	if err != nil {
 		return fmt.Errorf("failed to open the index: %w", err)
 	}
@@ -71,4 +72,50 @@ func run(ctx context.Context, root string, transport mcp.Transport) error {
 	}
 
 	return nil
+}
+
+func openIndex(root string) (*index.Index, error) {
+	path := filepath.Join(root, "knowledge.db")
+
+	_, err := os.Stat(path)
+	if err == nil {
+		return index.Open(path)
+	}
+
+	if !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("failed to check %s: %w", path, err)
+	}
+
+	return buildIndex(root, path)
+}
+
+func buildIndex(root, path string) (*index.Index, error) {
+	entities, err := storage.ScanEntities(root)
+	if err != nil {
+		return nil, fmt.Errorf("found bad entity files:\n%w", err)
+	}
+
+	idx, err := index.Open(path)
+	if err != nil {
+		removeIndexFiles(path)
+		return nil, err
+	}
+
+	if err := idx.AddEntities(entities); err != nil {
+		_ = idx.Close()
+		removeIndexFiles(path)
+		return nil, err
+	}
+
+	log.Printf("indexed %d entities from %s", len(entities), root)
+
+	return idx, nil
+}
+
+func removeIndexFiles(path string) {
+	for _, name := range []string{path, path + "-wal", path + "-shm"} {
+		if err := os.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			log.Printf("failed to remove %s: %v", name, err)
+		}
+	}
 }
