@@ -227,3 +227,45 @@ func mustEntityRows(t testing.TB, path string) []entityRow {
 	}
 	return result
 }
+
+func TestEntityPath(t *testing.T) {
+	t.Run("indexed address returns its path", func(t *testing.T) {
+		// given
+		idx := mustOpen(t, ":memory:")
+		t.Cleanup(func() { _ = idx.Close() })
+		u := mustParseURI(t, "scio://tags/critical")
+		require.NoError(t, idx.AddEntities([]storage.EntityFile{{URI: u, Path: "tags/critical.md"}}))
+		// when
+		result, found, err := idx.EntityPath(u)
+		// then
+		assert.NoError(t, err)
+		assert.True(t, found)
+		assert.Equal(t, "tags/critical.md", result)
+	})
+
+	t.Run("address that is not indexed", func(t *testing.T) {
+		// given
+		idx := mustOpen(t, ":memory:")
+		t.Cleanup(func() { _ = idx.Close() })
+		u := mustParseURI(t, "scio://tags/critical")
+		// when
+		result, found, err := idx.EntityPath(u)
+		// then
+		assert.NoError(t, err)
+		assert.False(t, found)
+		assert.Empty(t, result)
+	})
+
+	t.Run("closed index", func(t *testing.T) {
+		// given
+		idx := mustOpen(t, ":memory:")
+		require.NoError(t, idx.Close())
+		u := mustParseURI(t, "scio://tags/critical")
+		// when
+		result, found, err := idx.EntityPath(u)
+		// then
+		assert.Error(t, err)
+		assert.False(t, found)
+		assert.Empty(t, result)
+	})
+}

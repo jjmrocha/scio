@@ -115,6 +115,24 @@ func TestRun(t *testing.T) {
 		assert.NoError(t, <-done)
 		assert.Equal(t, 0, mustCountEntities(t, filepath.Join(root, "knowledge.db")))
 	})
+
+	t.Run("serves the entity resources", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		content := "---\nentity: tag\nuri: scio://tags/critical\n---\nCritical things.\n"
+		mustWriteFile(t, root, "tags/critical.md", content)
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		done := startRun(t.Context(), root, serverTransport)
+		session := mustConnect(t, clientTransport)
+		// when
+		result, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "scio://tags/critical"})
+		// then
+		require.NoError(t, err)
+		require.Len(t, result.Contents, 1)
+		assert.Equal(t, content, result.Contents[0].Text)
+		require.NoError(t, session.Close())
+		assert.NoError(t, <-done)
+	})
 }
 
 func mustRunOnce(t testing.TB, root string) {

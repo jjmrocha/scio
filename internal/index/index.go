@@ -3,11 +3,13 @@ package index
 import (
 	"database/sql"
 	_ "embed"
+	"errors"
 	"fmt"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
 
 	"github.com/jjmrocha/scio/internal/storage"
+	"github.com/jjmrocha/scio/internal/uri"
 )
 
 const memoryPath = ":memory:"
@@ -76,4 +78,19 @@ func (i *Index) AddEntities(entities []storage.EntityFile) error {
 	}
 
 	return tx.Commit()
+}
+
+func (i *Index) EntityPath(u *uri.URI) (string, bool, error) {
+	var relPath string
+
+	err := i.db.QueryRow("SELECT file_path FROM entities WHERE uri = ?", u.Raw).Scan(&relPath)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+
+	if err != nil {
+		return "", false, fmt.Errorf("failed to look up %s: %w", u, err)
+	}
+
+	return relPath, true, nil
 }
