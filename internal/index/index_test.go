@@ -269,3 +269,113 @@ func TestEntityPath(t *testing.T) {
 		assert.Empty(t, result)
 	})
 }
+
+func TestListEntities(t *testing.T) {
+	t.Run("each collection returns only its own members, sorted", func(t *testing.T) {
+		idx := mustOpen(t, ":memory:")
+		t.Cleanup(func() { _ = idx.Close() })
+		entities := []storage.EntityFile{
+			{URI: mustParseURI(t, "scio://tags/urgent"), Path: "tags/urgent.md"},
+			{URI: mustParseURI(t, "scio://tags/critical"), Path: "tags/critical.md"},
+			{URI: mustParseURI(t, "scio://relations/implements"), Path: "relations/implements.md"},
+			{URI: mustParseURI(t, "scio://contexts/shop"), Name: "Shop", Path: "contexts/shop/context.md"},
+			{URI: mustParseURI(t, "scio://contexts/billing"), Name: "Billing", Path: "contexts/billing/context.md"},
+			{URI: mustParseURI(t, "scio://contexts/shop/tags/local"), Path: "contexts/shop/tags/local.md"},
+			{URI: mustParseURI(t, "scio://contexts/shop/relations/owns"), Path: "contexts/shop/relations/owns.md"},
+			{URI: mustParseURI(t, "scio://contexts/shop/domains/rules"), Name: "Rules", Path: "contexts/shop/domains/rules/domain.md"},
+			{URI: mustParseURI(t, "scio://contexts/shop/domains/rules/concepts/discount"), Name: "Discount", Path: "contexts/shop/domains/rules/discount.md"},
+			{URI: mustParseURI(t, "scio://contexts/billing/domains/invoices"), Name: "Invoices", Path: "contexts/billing/domains/invoices/domain.md"},
+		}
+		require.NoError(t, idx.AddEntities(entities))
+
+		tests := []struct {
+			name       string
+			collection string
+			expected   []index.EntitySummary
+		}{
+			{
+				name:       "global tags",
+				collection: "scio://tags",
+				expected:   []index.EntitySummary{{URI: "scio://tags/critical"}, {URI: "scio://tags/urgent"}},
+			},
+			{
+				name:       "global relation types",
+				collection: "scio://relations",
+				expected:   []index.EntitySummary{{URI: "scio://relations/implements"}},
+			},
+			{
+				name:       "contexts",
+				collection: "scio://contexts",
+				expected: []index.EntitySummary{
+					{URI: "scio://contexts/billing", Name: "Billing"},
+					{URI: "scio://contexts/shop", Name: "Shop"},
+				},
+			},
+			{
+				name:       "context tags",
+				collection: "scio://contexts/shop/tags",
+				expected:   []index.EntitySummary{{URI: "scio://contexts/shop/tags/local"}},
+			},
+			{
+				name:       "context relation types",
+				collection: "scio://contexts/shop/relations",
+				expected:   []index.EntitySummary{{URI: "scio://contexts/shop/relations/owns"}},
+			},
+			{
+				name:       "domains",
+				collection: "scio://contexts/shop/domains",
+				expected:   []index.EntitySummary{{URI: "scio://contexts/shop/domains/rules", Name: "Rules"}},
+			},
+			{
+				name:       "concepts",
+				collection: "scio://contexts/shop/domains/rules/concepts",
+				expected:   []index.EntitySummary{{URI: "scio://contexts/shop/domains/rules/concepts/discount", Name: "Discount"}},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				c := mustParseCollection(t, tc.collection)
+				// when
+				result, err := idx.ListEntities(c)
+				// then
+				assert.NoError(t, err)
+				assert.Equal(t, tc.expected, result)
+			})
+		}
+	})
+
+	t.Run("collection without members", func(t *testing.T) {
+		// given
+		idx := mustOpen(t, ":memory:")
+		t.Cleanup(func() { _ = idx.Close() })
+		c := mustParseCollection(t, "scio://contexts/shop/domains")
+		// when
+		result, err := idx.ListEntities(c)
+		// then
+		assert.NoError(t, err)
+		assert.Empty(t, result)
+	})
+
+	t.Run("closed index", func(t *testing.T) {
+		// given
+		idx := mustOpen(t, ":memory:")
+		require.NoError(t, idx.Close())
+		c := mustParseCollection(t, "scio://tags")
+		// when
+		result, err := idx.ListEntities(c)
+		// then
+		assert.Error(t, err)
+		assert.Nil(t, result)
+	})
+}
+
+func mustParseCollection(t testing.TB, raw string) *uri.Collection {
+	t.Helper()
+	c, err := uri.ParseCollection(raw)
+	if err != nil {
+		t.Fatalf("uri.ParseCollection(%q): unexpected error: %v", raw, err)
+	}
+	return c
+}

@@ -133,6 +133,23 @@ func TestRun(t *testing.T) {
 		require.NoError(t, session.Close())
 		assert.NoError(t, <-done)
 	})
+
+	t.Run("serves the collection resources", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustWriteFile(t, root, "tags/critical.md", "---\nentity: tag\nuri: scio://tags/critical\n---\n")
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		done := startRun(t.Context(), root, serverTransport)
+		session := mustConnect(t, clientTransport)
+		// when
+		result, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "scio://tags"})
+		// then
+		require.NoError(t, err)
+		require.Len(t, result.Contents, 1)
+		assert.JSONEq(t, `[{"uri":"scio://tags/critical"}]`, result.Contents[0].Text)
+		require.NoError(t, session.Close())
+		assert.NoError(t, <-done)
+	})
 }
 
 func mustRunOnce(t testing.TB, root string) {

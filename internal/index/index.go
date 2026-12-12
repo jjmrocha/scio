@@ -94,3 +94,42 @@ func (i *Index) EntityPath(u *uri.URI) (string, bool, error) {
 
 	return relPath, true, nil
 }
+
+type EntitySummary struct {
+	URI  string
+	Name string
+}
+
+func (i *Index) ListEntities(c *uri.Collection) ([]EntitySummary, error) {
+	prefix := c.MemberPrefix()
+
+	rows, err := i.db.Query(
+		"SELECT uri, name FROM entities WHERE entity_type = ? AND substr(uri, 1, ?) = ? ORDER BY uri",
+		c.Entity, len(prefix), prefix,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list %s: %w", c.Raw, err)
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	summaries := []EntitySummary{}
+
+	for rows.Next() {
+		var summary EntitySummary
+		var name sql.NullString
+
+		if err := rows.Scan(&summary.URI, &name); err != nil {
+			return nil, fmt.Errorf("failed to read a member of %s: %w", c.Raw, err)
+		}
+
+		summary.Name = name.String
+		summaries = append(summaries, summary)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to list %s: %w", c.Raw, err)
+	}
+
+	return summaries, nil
+}

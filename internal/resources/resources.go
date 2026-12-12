@@ -2,6 +2,7 @@ package resources
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -60,10 +61,17 @@ var entityTemplates = []*mcp.ResourceTemplate{
 }
 
 func Register(server *mcp.Server, idx *index.Index, rootDir string) {
-	handler := entityReader(idx, rootDir)
-
+	readEntity := entityReader(idx, rootDir)
 	for _, template := range entityTemplates {
-		server.AddResourceTemplate(template, handler)
+		server.AddResourceTemplate(template, readEntity)
+	}
+
+	readCollection := collectionReader(idx)
+	for _, resource := range collectionResources {
+		server.AddResource(resource, readCollection)
+	}
+	for _, template := range collectionTemplates {
+		server.AddResourceTemplate(template, readCollection)
 	}
 }
 
@@ -92,6 +100,102 @@ func entityReader(idx *index.Index, rootDir string) mcp.ResourceHandler {
 
 		return &mcp.ReadResourceResult{
 			Contents: []*mcp.ResourceContents{{Text: string(content)}},
+		}, nil
+	}
+}
+
+const jsonMIMEType = "application/json"
+
+var collectionResources = []*mcp.Resource{
+	{
+		URI:         "scio://tags",
+		Name:        "Tags",
+		Description: "All global tags",
+		MIMEType:    jsonMIMEType,
+	},
+	{
+		URI:         "scio://relations",
+		Name:        "Relation Types",
+		Description: "All global relation types",
+		MIMEType:    jsonMIMEType,
+	},
+	{
+		URI:         "scio://contexts",
+		Name:        "Contexts",
+		Description: "All knowledge contexts",
+		MIMEType:    jsonMIMEType,
+	},
+}
+
+var collectionTemplates = []*mcp.ResourceTemplate{
+	{
+		URITemplate: "scio://contexts/{context_slug}/tags",
+		Name:        "Context Tags",
+		Description: "All tags scoped to one context",
+		MIMEType:    jsonMIMEType,
+	},
+	{
+		URITemplate: "scio://contexts/{context_slug}/relations",
+		Name:        "Context Relation Types",
+		Description: "All relation types scoped to one context",
+		MIMEType:    jsonMIMEType,
+	},
+	{
+		URITemplate: "scio://contexts/{context_slug}/domains",
+		Name:        "Domains",
+		Description: "All domains in one context",
+		MIMEType:    jsonMIMEType,
+	},
+	{
+		URITemplate: "scio://contexts/{context_slug}/domains/{domain_slug}/concepts",
+		Name:        "Concepts",
+		Description: "All concepts in one domain",
+		MIMEType:    jsonMIMEType,
+	},
+}
+
+type collectionItem struct {
+	URI  string `json:"uri"`
+	Name string `json:"name,omitempty"`
+}
+
+func collectionReader(idx *index.Index) mcp.ResourceHandler {
+	return func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		rawURI := req.Params.URI
+
+		c, err := uri.ParseCollection(rawURI)
+		if err != nil {
+			return nil, mcp.ResourceNotFoundError(rawURI)
+		}
+
+		if parent := c.Parent(); parent != nil {
+			_, found, lookupErr := idx.EntityPath(parent)
+			if lookupErr != nil {
+				return nil, lookupErr
+			}
+
+			if !found {
+				return nil, mcp.ResourceNotFoundError(rawURI)
+			}
+		}
+
+		summaries, err := idx.ListEntities(c)
+		if err != nil {
+			return nil, err
+		}
+
+		items := make([]collectionItem, 0, len(summaries))
+		for _, summary := range summaries {
+			items = append(items, collectionItem(summary))
+		}
+
+		data, err := json.Marshal(items)
+		if err != nil {
+			return nil, err
+		}
+
+		return &mcp.ReadResourceResult{
+			Contents: []*mcp.ResourceContents{{Text: string(data)}},
 		}, nil
 	}
 }
