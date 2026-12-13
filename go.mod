@@ -3,6 +3,7 @@ module github.com/jjmrocha/scio
 go 1.27.4
 
 require (
+	github.com/jjmrocha/go-algo v0.2.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/sahilm/fuzzy v0.1.3
 	github.com/stretchr/testify v1.12.1

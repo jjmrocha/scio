@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/jjmrocha/go-algo/fn"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/jjmrocha/scio/internal/index"
@@ -93,14 +94,27 @@ func entityReader(idx *index.Index, rootDir string) mcp.ResourceHandler {
 			return nil, mcp.ResourceNotFoundError(rawURI)
 		}
 
+		pendingContent, pending, err := idx.PendingContent(u)
+		if err != nil {
+			return nil, err
+		}
+
+		if pending {
+			return textResult(string(pendingContent)), nil
+		}
+
 		content, err := os.ReadFile(filepath.Join(rootDir, filepath.FromSlash(relPath))) //nolint:gosec // relPath was recorded by the scan, which checked it against the address
 		if err != nil {
 			return nil, fmt.Errorf("the index lists %s at %s, but the file cannot be read; restart the server with --rebuild-db: %w", rawURI, relPath, err)
 		}
 
-		return &mcp.ReadResourceResult{
-			Contents: []*mcp.ResourceContents{{Text: string(content)}},
-		}, nil
+		return textResult(string(content)), nil
+	}
+}
+
+func textResult(text string) *mcp.ReadResourceResult {
+	return &mcp.ReadResourceResult{
+		Contents: []*mcp.ResourceContents{{Text: text}},
 	}
 }
 
@@ -184,18 +198,15 @@ func collectionReader(idx *index.Index) mcp.ResourceHandler {
 			return nil, err
 		}
 
-		items := make([]collectionItem, 0, len(summaries))
-		for _, summary := range summaries {
-			items = append(items, collectionItem(summary))
-		}
+		items := fn.Map(summaries, func(summary index.EntitySummary) collectionItem {
+			return collectionItem(summary)
+		})
 
 		data, err := json.Marshal(items)
 		if err != nil {
 			return nil, err
 		}
 
-		return &mcp.ReadResourceResult{
-			Contents: []*mcp.ResourceContents{{Text: string(data)}},
-		}, nil
+		return textResult(string(data)), nil
 	}
 }

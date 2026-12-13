@@ -15,6 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/jjmrocha/scio/internal/index"
+	"github.com/jjmrocha/scio/internal/outbox"
 	"github.com/jjmrocha/scio/internal/resources"
 	"github.com/jjmrocha/scio/internal/storage"
 )
@@ -65,6 +66,9 @@ func run(ctx context.Context, root string, transport mcp.Transport) error {
 			log.Printf("failed to close the index: %v", closeErr)
 		}
 	}()
+
+	worker := outbox.Start(idx, root)
+	defer worker.Stop()
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "scio", Version: version}, nil)
 	resources.Register(server, idx, root)

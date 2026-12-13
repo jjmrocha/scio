@@ -1,7 +1,9 @@
 package index_test
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -378,4 +380,253 @@ func mustParseCollection(t testing.TB, raw string) *uri.Collection {
 		t.Fatalf("uri.ParseCollection(%q): unexpected error: %v", raw, err)
 	}
 	return c
+}
+
+func TestFlushOutbox(t *testing.T) {
+	t.Run("applies each entry and removes it", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddPendingWrite(t, path, "scio://tags/critical", "Critical things.")
+		mustAddPendingDelete(t, path, "scio://tags/obsolete")
+		var applied []index.PendingFile
+		// when
+		err := idx.FlushOutbox(t.Context(), func(file index.PendingFile) error {
+			applied = append(applied, file)
+			return nil
+		})
+		// then
+		assert.NoError(t, err)
+		expected := []index.PendingFile{
+			{URI: mustParseURI(t, "scio://tags/critical"), Content: []byte("Critical things.")},
+			{URI: mustParseURI(t, "scio://tags/obsolete"), Delete: true},
+		}
+		assert.Equal(t, expected, applied)
+		assert.Empty(t, mustPendingAddresses(t, path))
+	})
+
+	t.Run("empty outbox applies nothing", func(t *testing.T) {
+		// given
+		idx := mustOpen(t, ":memory:")
+		t.Cleanup(func() { _ = idx.Close() })
+		applied := 0
+		// when
+		err := idx.FlushOutbox(t.Context(), func(index.PendingFile) error {
+			applied++
+			return nil
+		})
+		// then
+		assert.NoError(t, err)
+		assert.Zero(t, applied)
+	})
+
+	t.Run("failed entry stays and the others finish", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddPendingWrite(t, path, "scio://tags/critical", "Critical things.")
+		mustAddPendingWrite(t, path, "scio://tags/urgent", "Urgent things.")
+		errDiskFull := errors.New("disk full")
+		// when
+		err := idx.FlushOutbox(t.Context(), func(file index.PendingFile) error {
+			if file.URI.Slug == "critical" {
+				return errDiskFull
+			}
+			return nil
+		})
+		// then
+		assert.ErrorIs(t, err, errDiskFull)
+		assert.ErrorContains(t, err, "scio://tags/critical")
+		assert.Equal(t, []string{"scio://tags/critical"}, mustPendingAddresses(t, path))
+	})
+
+	t.Run("cancelled while writing finishes that file and starts no other", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddPendingWrite(t, path, "scio://tags/critical", "Critical things.")
+		mustAddPendingWrite(t, path, "scio://tags/urgent", "Urgent things.")
+		ctx, cancel := context.WithCancel(t.Context())
+		// when
+		err := idx.FlushOutbox(ctx, func(index.PendingFile) error {
+			cancel()
+			return nil
+		})
+		// then
+		assert.NoError(t, err)
+		assert.Equal(t, []string{"scio://tags/urgent"}, mustPendingAddresses(t, path))
+	})
+
+	t.Run("another process cannot change an entry while its file is written", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddPendingWrite(t, path, "scio://tags/critical", "Old version.")
+		otherProcess := mustOpenDB(t, path)
+		var otherErr error
+		// when
+		err := idx.FlushOutbox(t.Context(), func(index.PendingFile) error {
+			_, otherErr = otherProcess.Exec("UPDATE outbox SET file_content = 'New version.'")
+			return nil
+		})
+		// then
+		assert.NoError(t, err)
+		assert.ErrorContains(t, otherErr, "database is locked")
+	})
+
+	t.Run("entry handled by another process is skipped", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddPendingWrite(t, path, "scio://tags/critical", "Critical things.")
+		mustAddPendingWrite(t, path, "scio://tags/urgent", "Urgent things.")
+		otherProcess := mustOpen(t, path)
+		t.Cleanup(func() { _ = otherProcess.Close() })
+		var applied []string
+		var otherErr error
+		// when
+		err := idx.FlushOutbox(&flushOnSecondCheck{
+			Context: t.Context(),
+			flush: func() {
+				otherErr = otherProcess.FlushOutbox(t.Context(), func(index.PendingFile) error { return nil })
+			},
+		}, func(file index.PendingFile) error {
+			applied = append(applied, file.URI.Raw)
+			return nil
+		})
+		// then
+		assert.NoError(t, err)
+		assert.NoError(t, otherErr)
+		assert.Equal(t, []string{"scio://tags/critical"}, applied)
+	})
+
+	t.Run("closed index", func(t *testing.T) {
+		// given
+		idx := mustOpen(t, ":memory:")
+		require.NoError(t, idx.Close())
+		// when
+		err := idx.FlushOutbox(t.Context(), func(index.PendingFile) error { return nil })
+		// then
+		assert.Error(t, err)
+	})
+}
+
+// flushOnSecondCheck runs flush when FlushOutbox checks the context before its second entry.
+type flushOnSecondCheck struct {
+	context.Context
+	checks int
+	flush  func()
+}
+
+func (c *flushOnSecondCheck) Err() error {
+	c.checks++
+	if c.checks == 2 {
+		c.flush()
+	}
+	return c.Context.Err()
+}
+
+func TestPendingContent(t *testing.T) {
+	t.Run("pending write returns its content", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddPendingWrite(t, path, "scio://tags/critical", "Critical things.")
+		u := mustParseURI(t, "scio://tags/critical")
+		// when
+		result, pending, err := idx.PendingContent(u)
+		// then
+		assert.NoError(t, err)
+		assert.True(t, pending)
+		assert.Equal(t, "Critical things.", string(result))
+	})
+
+	t.Run("pending delete has no content", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddPendingDelete(t, path, "scio://tags/critical")
+		u := mustParseURI(t, "scio://tags/critical")
+		// when
+		result, pending, err := idx.PendingContent(u)
+		// then
+		assert.NoError(t, err)
+		assert.False(t, pending)
+		assert.Nil(t, result)
+	})
+
+	t.Run("no entry", func(t *testing.T) {
+		// given
+		idx := mustOpen(t, ":memory:")
+		t.Cleanup(func() { _ = idx.Close() })
+		u := mustParseURI(t, "scio://tags/critical")
+		// when
+		result, pending, err := idx.PendingContent(u)
+		// then
+		assert.NoError(t, err)
+		assert.False(t, pending)
+		assert.Nil(t, result)
+	})
+
+	t.Run("closed index", func(t *testing.T) {
+		// given
+		idx := mustOpen(t, ":memory:")
+		require.NoError(t, idx.Close())
+		u := mustParseURI(t, "scio://tags/critical")
+		// when
+		result, pending, err := idx.PendingContent(u)
+		// then
+		assert.Error(t, err)
+		assert.False(t, pending)
+		assert.Nil(t, result)
+	})
+}
+
+func mustAddPendingWrite(t testing.TB, path, rawURI, content string) {
+	t.Helper()
+	mustExec(t, path, "INSERT INTO outbox (entity_uri, file_path, operation, file_content) VALUES (?, '', 'write', ?)", rawURI, content)
+}
+
+func mustAddPendingDelete(t testing.TB, path, rawURI string) {
+	t.Helper()
+	mustExec(t, path, "INSERT INTO outbox (entity_uri, file_path, operation) VALUES (?, '', 'delete')", rawURI)
+}
+
+func mustExec(t testing.TB, path, statement string, args ...any) {
+	t.Helper()
+	db := mustOpenDB(t, path)
+	if _, err := db.Exec(statement, args...); err != nil {
+		t.Fatalf("running %q: unexpected error: %v", statement, err)
+	}
+}
+
+func mustPendingAddresses(t testing.TB, path string) []string {
+	t.Helper()
+	db := mustOpenDB(t, path)
+
+	rows, err := db.Query("SELECT entity_uri FROM outbox ORDER BY entity_uri")
+	if err != nil {
+		t.Fatalf("reading the outbox: unexpected error: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var addresses []string
+	for rows.Next() {
+		var address string
+		if err := rows.Scan(&address); err != nil {
+			t.Fatalf("reading an outbox entry: unexpected error: %v", err)
+		}
+		addresses = append(addresses, address)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading the outbox: unexpected error: %v", err)
+	}
+	return addresses
 }

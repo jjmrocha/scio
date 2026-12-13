@@ -1,6 +1,7 @@
 package index
 
 import (
+	"context"
 	"database/sql"
 	_ "embed"
 	"errors"
@@ -14,7 +15,7 @@ import (
 
 const memoryPath = ":memory:"
 
-const connectionSettings = "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+const connectionSettings = "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_txlock=immediate"
 
 //go:embed schema.sql
 var schema string
@@ -132,4 +133,120 @@ func (i *Index) ListEntities(c *uri.Collection) ([]EntitySummary, error) {
 	}
 
 	return summaries, nil
+}
+
+type PendingFile struct {
+	URI     *uri.URI
+	Delete  bool
+	Content []byte
+}
+
+func (i *Index) FlushOutbox(ctx context.Context, apply func(PendingFile) error) error {
+	pending, err := i.pendingAddresses()
+	if err != nil {
+		return err
+	}
+
+	var failures []error
+
+	for _, address := range pending {
+		if ctx.Err() != nil {
+			break
+		}
+
+		if err := i.flushEntry(address, apply); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", address, err))
+		}
+	}
+
+	return errors.Join(failures...)
+}
+
+func (i *Index) pendingAddresses() ([]string, error) {
+	rows, err := i.db.Query("SELECT entity_uri FROM outbox ORDER BY rowid")
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the outbox: %w", err)
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	var addresses []string
+
+	for rows.Next() {
+		var address string
+
+		if err := rows.Scan(&address); err != nil {
+			return nil, fmt.Errorf("failed to read an outbox entry: %w", err)
+		}
+
+		addresses = append(addresses, address)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to list the outbox: %w", err)
+	}
+
+	return addresses, nil
+}
+
+// flushEntry holds the write lock while apply runs. Without it, another process
+// could write a newer version that this one then overwrites.
+func (i *Index) flushEntry(address string, apply func(PendingFile) error) error {
+	tx, err := i.db.Begin()
+	if err != nil {
+		return fmt.Errorf("failed to start a transaction: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	file, found, err := readPendingFile(tx, address)
+	if err != nil || !found {
+		return err
+	}
+
+	if err := apply(file); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec("DELETE FROM outbox WHERE entity_uri = ?", address); err != nil {
+		return fmt.Errorf("failed to remove the outbox entry: %w", err)
+	}
+
+	return tx.Commit()
+}
+
+func readPendingFile(tx *sql.Tx, address string) (PendingFile, bool, error) {
+	var file PendingFile
+
+	err := tx.QueryRow("SELECT operation = 'delete', file_content FROM outbox WHERE entity_uri = ?", address).
+		Scan(&file.Delete, &file.Content)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PendingFile{}, false, nil
+	}
+
+	if err != nil {
+		return PendingFile{}, false, fmt.Errorf("failed to read the outbox entry: %w", err)
+	}
+
+	file.URI, err = uri.Parse(address)
+	if err != nil {
+		return PendingFile{}, false, err
+	}
+
+	return file, true, nil
+}
+
+func (i *Index) PendingContent(u *uri.URI) ([]byte, bool, error) {
+	var content []byte
+
+	err := i.db.QueryRow("SELECT file_content FROM outbox WHERE entity_uri = ? AND operation = 'write'", u.Raw).Scan(&content)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to look up pending content of %s: %w", u, err)
+	}
+
+	return content, true, nil
 }

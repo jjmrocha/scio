@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jjmrocha/go-algo/fn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -114,6 +115,29 @@ func TestSaveFile(t *testing.T) {
 		assert.NoError(t, readErr)
 		assert.Equal(t, content, result)
 	})
+
+	t.Run("leaves no temporary file", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		u := mustParseURI(t, "scio://tags/business-rule")
+		// when
+		err := storage.SaveFile(root, u, []byte(testFileContent))
+		// then
+		assert.NoError(t, err)
+		assert.Equal(t, []string{"business-rule.md"}, mustFileNames(t, filepath.Join(root, "tags")))
+	})
+
+	t.Run("failed save leaves no temporary file", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		u := mustParseURI(t, "scio://tags/business-rule")
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "tags", "business-rule.md"), 0o750))
+		// when
+		err := storage.SaveFile(root, u, []byte(testFileContent))
+		// then
+		assert.Error(t, err)
+		assert.Equal(t, []string{"business-rule.md"}, mustFileNames(t, filepath.Join(root, "tags")))
+	})
 }
 
 func TestReadFile(t *testing.T) {
@@ -161,7 +185,20 @@ func TestDeleteFile(t *testing.T) {
 		// when
 		err := storage.DeleteFile(root, u)
 		// then
-		assert.Error(t, err)
+		assert.NoError(t, err)
+	})
+
+	t.Run("context whose own file is already gone still removes its folder", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		u := mustParseURI(t, "scio://contexts/ecommerce")
+		mustCreateFile(t, root, "scio://contexts/ecommerce/domains/business-rules")
+		// when
+		err := storage.DeleteFile(root, u)
+		// then
+		assert.NoError(t, err)
+		_, statErr := os.Stat(filepath.Join(root, "contexts", "ecommerce"))
+		assert.True(t, os.IsNotExist(statErr))
 	})
 
 	t.Run("context removes its folder and everything in it", func(t *testing.T) {
@@ -267,6 +304,15 @@ func mustCreateFile(t testing.TB, rootDir, rawURI string) *uri.URI {
 		t.Fatalf("storage.SaveFile(%q): unexpected error: %v", rawURI, err)
 	}
 	return u
+}
+
+func mustFileNames(t testing.TB, folder string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		t.Fatalf("os.ReadDir(%q): unexpected error: %v", folder, err)
+	}
+	return fn.Map(entries, func(e os.DirEntry) string { return e.Name() })
 }
 
 // mustBuildFindFixture creates:

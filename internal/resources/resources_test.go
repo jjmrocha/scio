@@ -1,6 +1,7 @@
 package resources_test
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -49,6 +50,22 @@ func TestRegister(t *testing.T) {
 				assert.Equal(t, "text/markdown", result.Contents[0].MIMEType)
 			})
 		}
+	})
+
+	t.Run("entity whose file is not written yet returns the pending content", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		content := "---\nuri: scio://tags/critical\n---\nNew body.\n"
+		idx := mustIndexAt(t, path, storage.EntityFile{URI: mustParseURI(t, "scio://tags/critical"), Path: "tags/critical.md"})
+		mustAddPendingWrite(t, path, "scio://tags/critical", content)
+		session := mustConnect(t, idx, t.TempDir())
+		// when
+		result, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "scio://tags/critical"})
+		// then
+		require.NoError(t, err)
+		require.Len(t, result.Contents, 1)
+		assert.Equal(t, content, result.Contents[0].Text)
+		assert.Equal(t, "text/markdown", result.Contents[0].MIMEType)
 	})
 
 	t.Run("address that is not indexed", func(t *testing.T) {
@@ -251,7 +268,25 @@ func oneOfEachKind(t testing.TB) []storage.EntityFile {
 
 func mustIndex(t testing.TB, entities ...storage.EntityFile) *index.Index {
 	t.Helper()
-	idx, err := index.Open(":memory:")
+	return mustIndexAt(t, ":memory:", entities...)
+}
+
+func mustAddPendingWrite(t testing.TB, path, rawURI, content string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("sql.Open(%q): unexpected error: %v", path, err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec("INSERT INTO outbox (entity_uri, file_path, operation, file_content) VALUES (?, '', 'write', ?)", rawURI, content); err != nil {
+		t.Fatalf("adding an outbox entry: unexpected error: %v", err)
+	}
+}
+
+func mustIndexAt(t testing.TB, path string, entities ...storage.EntityFile) *index.Index {
+	t.Helper()
+	idx, err := index.Open(path)
 	if err != nil {
 		t.Fatalf("index.Open: unexpected error: %v", err)
 	}

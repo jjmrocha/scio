@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
@@ -116,6 +117,24 @@ func TestRun(t *testing.T) {
 		assert.Equal(t, 0, mustCountEntities(t, filepath.Join(root, "knowledge.db")))
 	})
 
+	t.Run("writes the files left in the outbox by an earlier run", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustRunOnce(t, root)
+		mustAddPendingWrite(t, filepath.Join(root, "knowledge.db"), "scio://tags/critical", "Critical things.\n")
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		// when
+		done := startRun(t.Context(), root, serverTransport)
+		// then
+		session := mustConnect(t, clientTransport)
+		assert.Eventually(t, func() bool {
+			content, err := os.ReadFile(filepath.Join(root, "tags", "critical.md"))
+			return err == nil && string(content) == "Critical things.\n"
+		}, 5*time.Second, 10*time.Millisecond)
+		require.NoError(t, session.Close())
+		assert.NoError(t, <-done)
+	})
+
 	t.Run("serves the entity resources", func(t *testing.T) {
 		// given
 		root := t.TempDir()
@@ -189,6 +208,19 @@ func mustCountEntities(t testing.TB, path string) int {
 		t.Fatalf("counting entities: unexpected error: %v", err)
 	}
 	return count
+}
+
+func mustAddPendingWrite(t testing.TB, path, rawURI, content string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("sql.Open(%q): unexpected error: %v", path, err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.Exec("INSERT INTO outbox (entity_uri, file_path, operation, file_content) VALUES (?, '', 'write', ?)", rawURI, content); err != nil {
+		t.Fatalf("adding an outbox entry: unexpected error: %v", err)
+	}
 }
 
 func startRun(ctx context.Context, root string, transport mcp.Transport) <-chan error {
