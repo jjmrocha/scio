@@ -53,7 +53,9 @@ func (w *Worker) Stop() {
 
 func (w *Worker) run(ctx context.Context) (struct{}, error) {
 	for ctx.Err() == nil {
-		err := w.idx.FlushOutbox(ctx, w.apply)
+		err := w.idx.FlushOutbox(ctx, func(file index.PendingFile) error {
+			return Apply(w.rootDir, file)
+		})
 		if err != nil {
 			log.Printf("failed to write pending files, retrying in %s: %v", retryDelay, err)
 		}
@@ -64,12 +66,12 @@ func (w *Worker) run(ctx context.Context) (struct{}, error) {
 	return struct{}{}, nil
 }
 
-func (w *Worker) apply(file index.PendingFile) error {
+func Apply(rootDir string, file index.PendingFile) error {
 	if file.Delete {
-		return storage.DeleteFile(w.rootDir, file.URI)
+		return storage.DeleteFile(rootDir, file.URI)
 	}
 
-	return storage.SaveFile(w.rootDir, file.URI, file.Content)
+	return storage.SaveFile(rootDir, file.URI, file.Content)
 }
 
 func (w *Worker) waitForWork(ctx context.Context, retry bool) {

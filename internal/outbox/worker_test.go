@@ -12,6 +12,7 @@ import (
 
 	"github.com/jjmrocha/scio/internal/index"
 	"github.com/jjmrocha/scio/internal/outbox"
+	"github.com/jjmrocha/scio/internal/uri"
 )
 
 const waitLimit = 5 * time.Second
@@ -81,6 +82,40 @@ func TestStop(t *testing.T) {
 	mustAddPendingWrite(t, db, "scio://tags/critical", "Critical things.")
 	worker.Wake()
 	assert.Never(t, func() bool { return countPending(db) == 0 }, 200*time.Millisecond, checkInterval)
+}
+
+func TestApply(t *testing.T) {
+	t.Run("writes the content of a pending write", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		file := index.PendingFile{URI: mustParseURI(t, "scio://tags/critical"), Content: []byte("Critical things.")}
+		// when
+		err := outbox.Apply(root, file)
+		// then
+		assert.NoError(t, err)
+		assert.Equal(t, "Critical things.", readFile(root, "tags/critical.md"))
+	})
+
+	t.Run("removes the file of a pending delete", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustWriteFile(t, root, "tags/obsolete.md", "Obsolete things.")
+		file := index.PendingFile{URI: mustParseURI(t, "scio://tags/obsolete"), Delete: true}
+		// when
+		err := outbox.Apply(root, file)
+		// then
+		assert.NoError(t, err)
+		assert.NoFileExists(t, filepath.Join(root, "tags", "obsolete.md"))
+	})
+}
+
+func mustParseURI(t testing.TB, raw string) *uri.URI {
+	t.Helper()
+	u, err := uri.Parse(raw)
+	if err != nil {
+		t.Fatalf("uri.Parse(%q): unexpected error: %v", raw, err)
+	}
+	return u
 }
 
 func mustOpenIndex(t testing.TB, root string) (*index.Index, *sql.DB) {

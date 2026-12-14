@@ -17,6 +17,17 @@ const memoryPath = ":memory:"
 
 const connectionSettings = "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_txlock=immediate"
 
+// clearEntities empties entities last, because the other tables refer to it.
+const clearEntities = `
+DELETE FROM entity_tags;
+DELETE FROM entity_relations;
+DELETE FROM tag_broader;
+DELETE FROM tag_allowed_entities;
+DELETE FROM relation_constraints;
+DELETE FROM relation_allowed_src;
+DELETE FROM relation_allowed_tgt;
+DELETE FROM entities;`
+
 //go:embed schema.sql
 var schema string
 
@@ -63,6 +74,14 @@ func (i *Index) AddEntities(entities []storage.EntityFile) error {
 
 	defer func() { _ = tx.Rollback() }()
 
+	if err := insertEntities(tx, entities); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
+func insertEntities(tx *sql.Tx, entities []storage.EntityFile) error {
 	stmt, err := tx.Prepare("INSERT INTO entities (uri, entity_type, name, file_path) VALUES (?, ?, ?, ?)")
 	if err != nil {
 		return fmt.Errorf("failed to prepare the entity insert: %w", err)
@@ -78,7 +97,70 @@ func (i *Index) AddEntities(entities []storage.EntityFile) error {
 		}
 	}
 
-	return tx.Commit()
+	return nil
+}
+
+func (i *Index) Rebuild(
+	ctx context.Context,
+	apply func(PendingFile) error,
+	scan func() ([]storage.EntityFile, error),
+) (int, error) {
+	for {
+		if err := i.FlushOutbox(ctx, apply); err != nil {
+			return 0, fmt.Errorf("failed to apply the pending file changes:\n%w", err)
+		}
+
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+
+		count, replaced, err := i.replaceEntities(scan)
+		if err != nil || replaced {
+			return count, err
+		}
+	}
+}
+
+// replaceEntities scans while it holds the write lock. Without it, an entity that
+// another process creates during the scan would be missing from the index.
+// It replaces nothing when the outbox has entries, because their files are outdated.
+func (i *Index) replaceEntities(scan func() ([]storage.EntityFile, error)) (int, bool, error) {
+	tx, err := i.db.Begin()
+	if err != nil {
+		return 0, false, fmt.Errorf("failed to start a transaction: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	var pending bool
+
+	err = tx.QueryRow("SELECT EXISTS (SELECT 1 FROM outbox)").Scan(&pending)
+	if err != nil {
+		return 0, false, fmt.Errorf("failed to check the outbox: %w", err)
+	}
+
+	if pending {
+		return 0, false, nil
+	}
+
+	entities, err := scan()
+	if err != nil {
+		return 0, false, err
+	}
+
+	if _, err := tx.Exec(clearEntities); err != nil {
+		return 0, false, fmt.Errorf("failed to clear the index: %w", err)
+	}
+
+	if err := insertEntities(tx, entities); err != nil {
+		return 0, false, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, false, fmt.Errorf("failed to save the rebuilt index: %w", err)
+	}
+
+	return len(entities), true, nil
 }
 
 func (i *Index) EntityPath(u *uri.URI) (string, bool, error) {

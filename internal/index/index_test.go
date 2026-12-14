@@ -516,7 +516,7 @@ func TestFlushOutbox(t *testing.T) {
 	})
 }
 
-// flushOnSecondCheck runs flush when FlushOutbox checks the context before its second entry.
+// flushOnSecondCheck runs flush when the context is checked for the second time.
 type flushOnSecondCheck struct {
 	context.Context
 	checks int
@@ -529,6 +529,219 @@ func (c *flushOnSecondCheck) Err() error {
 		c.flush()
 	}
 	return c.Context.Err()
+}
+
+func TestRebuild(t *testing.T) {
+	t.Run("replaces the entities with the scanned ones", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddEntities(t, idx,
+			storage.EntityFile{URI: mustParseURI(t, "scio://tags/obsolete"), Path: "tags/obsolete.md"},
+			storage.EntityFile{URI: mustParseURI(t, "scio://contexts/shop"), Name: "Shop", Path: "contexts/shop/context.md"},
+		)
+		scanned := []storage.EntityFile{
+			{URI: mustParseURI(t, "scio://tags/critical"), Path: "tags/critical.md"},
+			{URI: mustParseURI(t, "scio://contexts/shop"), Name: "Online Shop", Path: "contexts/shop/context.md"},
+		}
+		// when
+		result, err := idx.Rebuild(t.Context(), applyNothing, func() ([]storage.EntityFile, error) { return scanned, nil })
+		// then
+		assert.NoError(t, err)
+		assert.Equal(t, 2, result)
+		expected := []entityRow{
+			{uri: "scio://tags/critical", entityType: "tag", path: "tags/critical.md"},
+			{uri: "scio://contexts/shop", entityType: "context", name: sql.NullString{String: "Online Shop", Valid: true}, path: "contexts/shop/context.md"},
+		}
+		assert.ElementsMatch(t, expected, mustEntityRows(t, path))
+	})
+
+	t.Run("no files left empties every table", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddEntities(t, idx,
+			storage.EntityFile{URI: mustParseURI(t, "scio://tags/critical"), Path: "tags/critical.md"},
+			storage.EntityFile{URI: mustParseURI(t, "scio://relations/implements"), Path: "relations/implements.md"},
+			storage.EntityFile{URI: mustParseURI(t, "scio://contexts/shop"), Name: "Shop", Path: "contexts/shop/context.md"},
+		)
+		mustExec(t, path, "INSERT INTO entity_tags VALUES ('scio://contexts/shop', 'scio://tags/critical')")
+		mustExec(t, path, "INSERT INTO entity_relations (source_uri, relation_type_uri, target_uri) VALUES ('scio://contexts/shop', 'scio://relations/implements', 'scio://contexts/shop')")
+		mustExec(t, path, "INSERT INTO tag_broader VALUES ('scio://tags/critical', 'scio://tags/critical')")
+		mustExec(t, path, "INSERT INTO tag_allowed_entities VALUES ('scio://tags/critical', 'context')")
+		mustExec(t, path, "INSERT INTO relation_constraints (relation_uri) VALUES ('scio://relations/implements')")
+		mustExec(t, path, "INSERT INTO relation_allowed_src VALUES ('scio://relations/implements', 'context')")
+		mustExec(t, path, "INSERT INTO relation_allowed_tgt VALUES ('scio://relations/implements', 'context')")
+		// when
+		result, err := idx.Rebuild(t.Context(), applyNothing, scanNothing)
+		// then
+		assert.NoError(t, err)
+		assert.Zero(t, result)
+		for _, table := range expectedTables {
+			assert.Zero(t, mustCountRows(t, path, table), table)
+		}
+	})
+
+	t.Run("applies the pending changes before the scan", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddPendingWrite(t, path, "scio://tags/critical", "Critical things.")
+		mustAddPendingDelete(t, path, "scio://tags/obsolete")
+		var steps []string
+		apply := func(file index.PendingFile) error {
+			steps = append(steps, file.URI.Raw)
+			return nil
+		}
+		scan := func() ([]storage.EntityFile, error) {
+			steps = append(steps, "scan")
+			return nil, nil
+		}
+		// when
+		_, err := idx.Rebuild(t.Context(), apply, scan)
+		// then
+		assert.NoError(t, err)
+		assert.Equal(t, []string{"scio://tags/critical", "scio://tags/obsolete", "scan"}, steps)
+		assert.Empty(t, mustPendingAddresses(t, path))
+	})
+
+	t.Run("applies an entry added by another process before the scan", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddPendingWrite(t, path, "scio://tags/critical", "Critical things.")
+		ctx := &flushOnSecondCheck{
+			Context: t.Context(),
+			flush:   func() { mustAddPendingWrite(t, path, "scio://tags/urgent", "Urgent things.") },
+		}
+		var steps []string
+		apply := func(file index.PendingFile) error {
+			steps = append(steps, file.URI.Raw)
+			return nil
+		}
+		scan := func() ([]storage.EntityFile, error) {
+			steps = append(steps, "scan")
+			return nil, nil
+		}
+		// when
+		_, err := idx.Rebuild(ctx, apply, scan)
+		// then
+		assert.NoError(t, err)
+		assert.Equal(t, []string{"scio://tags/critical", "scio://tags/urgent", "scan"}, steps)
+	})
+
+	t.Run("failed pending change keeps the entities", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddEntities(t, idx, storage.EntityFile{URI: mustParseURI(t, "scio://tags/critical"), Path: "tags/critical.md"})
+		mustAddPendingWrite(t, path, "scio://tags/urgent", "Urgent things.")
+		errReadOnly := errors.New("read-only folder")
+		// when
+		_, err := idx.Rebuild(t.Context(), func(index.PendingFile) error { return errReadOnly }, scanNothing)
+		// then
+		assert.ErrorIs(t, err, errReadOnly)
+		assert.ErrorContains(t, err, "scio://tags/urgent")
+		assert.Equal(t, []string{"scio://tags/urgent"}, mustPendingAddresses(t, path))
+		assert.Len(t, mustEntityRows(t, path), 1)
+	})
+
+	t.Run("failed scan keeps the entities", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddEntities(t, idx, storage.EntityFile{URI: mustParseURI(t, "scio://tags/critical"), Path: "tags/critical.md"})
+		errBadFile := errors.New("tags/broken.md: unknown entity type")
+		// when
+		_, err := idx.Rebuild(t.Context(), applyNothing, func() ([]storage.EntityFile, error) { return nil, errBadFile })
+		// then
+		assert.ErrorIs(t, err, errBadFile)
+		assert.Len(t, mustEntityRows(t, path), 1)
+	})
+
+	t.Run("failed insert keeps the entities", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddEntities(t, idx, storage.EntityFile{URI: mustParseURI(t, "scio://tags/critical"), Path: "tags/critical.md"})
+		urgent := storage.EntityFile{URI: mustParseURI(t, "scio://tags/urgent"), Path: "tags/urgent.md"}
+		// when
+		_, err := idx.Rebuild(t.Context(), applyNothing, func() ([]storage.EntityFile, error) {
+			return []storage.EntityFile{urgent, urgent}, nil
+		})
+		// then
+		assert.ErrorContains(t, err, "scio://tags/urgent")
+		expected := []entityRow{{uri: "scio://tags/critical", entityType: "tag", path: "tags/critical.md"}}
+		assert.Equal(t, expected, mustEntityRows(t, path))
+	})
+
+	t.Run("cancelled context keeps the entities", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddEntities(t, idx, storage.EntityFile{URI: mustParseURI(t, "scio://tags/critical"), Path: "tags/critical.md"})
+		mustAddPendingWrite(t, path, "scio://tags/urgent", "Urgent things.")
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		// when
+		_, err := idx.Rebuild(ctx, applyNothing, scanNothing)
+		// then
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, []string{"scio://tags/urgent"}, mustPendingAddresses(t, path))
+		assert.Len(t, mustEntityRows(t, path), 1)
+	})
+
+	t.Run("another process can read but not write during the scan", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddEntities(t, idx, storage.EntityFile{URI: mustParseURI(t, "scio://tags/critical"), Path: "tags/critical.md"})
+		otherProcess := mustOpenDB(t, path)
+		var readCount int
+		var readErr, writeErr error
+		// when
+		_, err := idx.Rebuild(t.Context(), applyNothing, func() ([]storage.EntityFile, error) {
+			readErr = otherProcess.QueryRow("SELECT COUNT(*) FROM entities").Scan(&readCount)
+			_, writeErr = otherProcess.Exec("DELETE FROM entities")
+			return nil, nil
+		})
+		// then
+		assert.NoError(t, err)
+		assert.NoError(t, readErr)
+		assert.Equal(t, 1, readCount)
+		assert.ErrorContains(t, writeErr, "database is locked")
+	})
+}
+
+func applyNothing(index.PendingFile) error { return nil }
+
+func scanNothing() ([]storage.EntityFile, error) { return nil, nil }
+
+func mustAddEntities(t testing.TB, idx *index.Index, entities ...storage.EntityFile) {
+	t.Helper()
+	if err := idx.AddEntities(entities); err != nil {
+		t.Fatalf("AddEntities: unexpected error: %v", err)
+	}
+}
+
+func mustCountRows(t testing.TB, path, table string) int {
+	t.Helper()
+	db := mustOpenDB(t, path)
+
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&count); err != nil {
+		t.Fatalf("counting the rows of %s: unexpected error: %v", table, err)
+	}
+	return count
 }
 
 func TestPendingContent(t *testing.T) {

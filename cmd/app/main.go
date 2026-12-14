@@ -23,6 +23,7 @@ import (
 var version = "dev"
 
 func main() {
+	rebuild := flag.Bool("rebuild-db", false, "rebuild the index from the files before serving")
 	flag.Usage = usage
 	flag.Parse()
 
@@ -37,7 +38,7 @@ func main() {
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := run(ctx, root, &mcp.StdioTransport{})
+	err := run(ctx, root, *rebuild, &mcp.StdioTransport{})
 	stop()
 
 	if err != nil {
@@ -47,16 +48,21 @@ func main() {
 
 func usage() {
 	_, _ = fmt.Fprint(flag.CommandLine.Output(),
-		"Usage: scio [root]\n",
-		"Serves the knowledge store in root (default: the current folder) over MCP stdio.\n")
+		"Usage: scio [--rebuild-db] [root]\n",
+		"Serves the knowledge store in root (default: the current folder) over MCP stdio.\n",
+		"With --rebuild-db, it first rebuilds the index from the files.\n")
 }
 
-func run(ctx context.Context, root string, transport mcp.Transport) error {
+func run(ctx context.Context, root string, rebuild bool, transport mcp.Transport) error {
 	if err := storage.InitRootDirs(root); err != nil {
 		return fmt.Errorf("failed to create the root folders: %w", err)
 	}
 
-	idx, err := openIndex(root)
+	idx, err := openIndex(ctx, root, rebuild)
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+
 	if err != nil {
 		return fmt.Errorf("failed to open the index: %w", err)
 	}
@@ -80,11 +86,15 @@ func run(ctx context.Context, root string, transport mcp.Transport) error {
 	return nil
 }
 
-func openIndex(root string) (*index.Index, error) {
+func openIndex(ctx context.Context, root string, rebuild bool) (*index.Index, error) {
 	path := filepath.Join(root, "knowledge.db")
 
 	_, err := os.Stat(path)
 	if err == nil {
+		if rebuild {
+			return rebuildIndex(ctx, root, path)
+		}
+
 		return index.Open(path)
 	}
 
@@ -96,9 +106,9 @@ func openIndex(root string) (*index.Index, error) {
 }
 
 func buildIndex(root, path string) (*index.Index, error) {
-	entities, err := storage.ScanEntities(root)
+	entities, err := scanEntities(root)
 	if err != nil {
-		return nil, fmt.Errorf("found bad entity files:\n%w", err)
+		return nil, err
 	}
 
 	idx, err := index.Open(path)
@@ -116,6 +126,35 @@ func buildIndex(root, path string) (*index.Index, error) {
 	log.Printf("indexed %d entities from %s", len(entities), root)
 
 	return idx, nil
+}
+
+func rebuildIndex(ctx context.Context, root, path string) (*index.Index, error) {
+	idx, err := index.Open(path)
+	if err != nil {
+		return nil, err
+	}
+
+	count, err := idx.Rebuild(ctx,
+		func(file index.PendingFile) error { return outbox.Apply(root, file) },
+		func() ([]storage.EntityFile, error) { return scanEntities(root) },
+	)
+	if err != nil {
+		_ = idx.Close()
+		return nil, err
+	}
+
+	log.Printf("indexed %d entities from %s", count, root)
+
+	return idx, nil
+}
+
+func scanEntities(root string) ([]storage.EntityFile, error) {
+	entities, err := storage.ScanEntities(root)
+	if err != nil {
+		return nil, fmt.Errorf("found bad entity files:\n%w", err)
+	}
+
+	return entities, nil
 }
 
 func removeIndexFiles(path string) {

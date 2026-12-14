@@ -65,7 +65,7 @@ func TestRun(t *testing.T) {
 		require.NoError(t, os.WriteFile(root, []byte("not a folder"), 0o600))
 		serverTransport, _ := mcp.NewInMemoryTransports()
 		// when
-		err := run(t.Context(), root, serverTransport)
+		err := run(t.Context(), root, false, serverTransport)
 		// then
 		assert.Error(t, err)
 	})
@@ -93,7 +93,7 @@ func TestRun(t *testing.T) {
 		mustWriteFile(t, root, "tags/broken.md", "just text\n")
 		serverTransport, _ := mcp.NewInMemoryTransports()
 		// when
-		err := run(t.Context(), root, serverTransport)
+		err := run(t.Context(), root, false, serverTransport)
 		// then
 		assert.ErrorContains(t, err, "tags/broken.md")
 		_, statErr := os.Stat(filepath.Join(root, "knowledge.db"))
@@ -133,6 +133,83 @@ func TestRun(t *testing.T) {
 		}, 5*time.Second, 10*time.Millisecond)
 		require.NoError(t, session.Close())
 		assert.NoError(t, <-done)
+	})
+
+	t.Run("rebuild indexes the files changed outside the server", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustWriteFile(t, root, "tags/obsolete.md", "---\nentity: tag\nuri: scio://tags/obsolete\n---\n")
+		mustRunOnce(t, root)
+		require.NoError(t, os.Remove(filepath.Join(root, "tags", "obsolete.md")))
+		mustWriteFile(t, root, "tags/critical.md", "---\nentity: tag\nuri: scio://tags/critical\n---\n")
+		mustAddPendingWrite(t, filepath.Join(root, "knowledge.db"), "scio://tags/urgent", "---\nentity: tag\nuri: scio://tags/urgent\n---\n")
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		done := startRebuild(t.Context(), root, serverTransport)
+		session := mustConnect(t, clientTransport)
+		// when
+		result, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "scio://tags"})
+		// then
+		require.NoError(t, err)
+		require.Len(t, result.Contents, 1)
+		assert.JSONEq(t, `[{"uri":"scio://tags/critical"},{"uri":"scio://tags/urgent"}]`, result.Contents[0].Text)
+		require.NoError(t, session.Close())
+		assert.NoError(t, <-done)
+	})
+
+	t.Run("rebuild without an index does a first start", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustWriteFile(t, root, "tags/critical.md", "---\nentity: tag\nuri: scio://tags/critical\n---\n")
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		// when
+		done := startRebuild(t.Context(), root, serverTransport)
+		// then
+		session := mustConnect(t, clientTransport)
+		require.NoError(t, session.Close())
+		assert.NoError(t, <-done)
+		assert.Equal(t, 1, mustCountEntities(t, filepath.Join(root, "knowledge.db")))
+	})
+
+	t.Run("rebuild with a bad file fails and keeps the index", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustWriteFile(t, root, "tags/critical.md", "---\nentity: tag\nuri: scio://tags/critical\n---\n")
+		mustRunOnce(t, root)
+		mustWriteFile(t, root, "tags/broken.md", "just text\n")
+		serverTransport, _ := mcp.NewInMemoryTransports()
+		// when
+		err := run(t.Context(), root, true, serverTransport)
+		// then
+		assert.ErrorContains(t, err, "tags/broken.md")
+		assert.Equal(t, 1, mustCountEntities(t, filepath.Join(root, "knowledge.db")))
+	})
+
+	t.Run("rebuild with a pending write that fails stops and keeps the index", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustWriteFile(t, root, "tags/critical.md", "---\nentity: tag\nuri: scio://tags/critical\n---\n")
+		mustRunOnce(t, root)
+		require.NoError(t, os.Mkdir(filepath.Join(root, "tags", "urgent.md"), 0o750))
+		mustAddPendingWrite(t, filepath.Join(root, "knowledge.db"), "scio://tags/urgent", "Urgent things.")
+		serverTransport, _ := mcp.NewInMemoryTransports()
+		// when
+		err := run(t.Context(), root, true, serverTransport)
+		// then
+		assert.ErrorContains(t, err, "scio://tags/urgent")
+		assert.Equal(t, 1, mustCountEntities(t, filepath.Join(root, "knowledge.db")))
+	})
+
+	t.Run("rebuild that is cancelled returns no error", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustRunOnce(t, root)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		serverTransport, _ := mcp.NewInMemoryTransports()
+		// when
+		err := run(ctx, root, true, serverTransport)
+		// then
+		assert.NoError(t, err)
 	})
 
 	t.Run("serves the entity resources", func(t *testing.T) {
@@ -226,7 +303,15 @@ func mustAddPendingWrite(t testing.TB, path, rawURI, content string) {
 func startRun(ctx context.Context, root string, transport mcp.Transport) <-chan error {
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, root, transport)
+		done <- run(ctx, root, false, transport)
+	}()
+	return done
+}
+
+func startRebuild(ctx context.Context, root string, transport mcp.Transport) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, root, true, transport)
 	}()
 	return done
 }
