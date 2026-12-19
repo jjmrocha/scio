@@ -230,6 +230,169 @@ func mustEntityRows(t testing.TB, path string) []entityRow {
 	return result
 }
 
+func TestCreateEntity(t *testing.T) {
+	t.Run("records the entity and queues its file", func(t *testing.T) {
+		tests := []struct {
+			name           string
+			rawURI         string
+			entityName     string
+			expectedEntity entityRow
+			expectedOutbox outboxRow
+		}{
+			{
+				name:           "tag without a name",
+				rawURI:         "scio://tags/critical",
+				expectedEntity: entityRow{uri: "scio://tags/critical", entityType: "tag", path: "tags/critical.md"},
+				expectedOutbox: outboxRow{
+					uri: "scio://tags/critical", path: "tags/critical.md", operation: "write",
+					content: sql.NullString{String: "Critical things.\n", Valid: true},
+				},
+			},
+			{
+				name:       "context with a name",
+				rawURI:     "scio://contexts/shop",
+				entityName: "Shop",
+				expectedEntity: entityRow{
+					uri: "scio://contexts/shop", entityType: "context",
+					name: sql.NullString{String: "Shop", Valid: true}, path: "contexts/shop/context.md",
+				},
+				expectedOutbox: outboxRow{
+					uri: "scio://contexts/shop", path: "contexts/shop/context.md", operation: "write",
+					content: sql.NullString{String: "Critical things.\n", Valid: true},
+				},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				path := filepath.Join(t.TempDir(), "knowledge.db")
+				idx := mustOpen(t, path)
+				t.Cleanup(func() { _ = idx.Close() })
+				u := mustParseURI(t, tc.rawURI)
+				// when
+				err := idx.CreateEntity(t.Context(), u, tc.entityName, []byte("Critical things.\n"))
+				// then
+				assert.NoError(t, err)
+				assert.Equal(t, []entityRow{tc.expectedEntity}, mustEntityRows(t, path))
+				assert.Equal(t, []outboxRow{tc.expectedOutbox}, mustOutboxRows(t, path))
+			})
+		}
+	})
+
+	t.Run("taken address changes nothing", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddEntities(t, idx, storage.EntityFile{URI: mustParseURI(t, "scio://tags/critical"), Path: "tags/critical.md"})
+		u := mustParseURI(t, "scio://tags/critical")
+		// when
+		err := idx.CreateEntity(t.Context(), u, "", []byte("Critical things.\n"))
+		// then
+		assert.ErrorIs(t, err, index.ErrAlreadyExists)
+		expected := []entityRow{{uri: "scio://tags/critical", entityType: "tag", path: "tags/critical.md"}}
+		assert.Equal(t, expected, mustEntityRows(t, path))
+		assert.Empty(t, mustOutboxRows(t, path))
+	})
+
+	t.Run("pending delete of the address becomes a write", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddPendingDelete(t, path, "scio://tags/critical")
+		u := mustParseURI(t, "scio://tags/critical")
+		// when
+		err := idx.CreateEntity(t.Context(), u, "", []byte("Critical things.\n"))
+		// then
+		assert.NoError(t, err)
+		expected := []outboxRow{{
+			uri: "scio://tags/critical", path: "tags/critical.md", operation: "write",
+			content: sql.NullString{String: "Critical things.\n", Valid: true},
+		}}
+		assert.Equal(t, expected, mustOutboxRows(t, path))
+	})
+
+	t.Run("cancelled context records nothing", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		u := mustParseURI(t, "scio://tags/critical")
+		// when
+		err := idx.CreateEntity(ctx, u, "", []byte("Critical things.\n"))
+		// then
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.Empty(t, mustEntityRows(t, path))
+		assert.Empty(t, mustOutboxRows(t, path))
+	})
+
+	t.Run("closed index", func(t *testing.T) {
+		// given
+		idx := mustOpen(t, ":memory:")
+		require.NoError(t, idx.Close())
+		u := mustParseURI(t, "scio://tags/critical")
+		// when
+		err := idx.CreateEntity(t.Context(), u, "", []byte("Critical things.\n"))
+		// then
+		assert.ErrorContains(t, err, "database is closed")
+	})
+
+	t.Run("second process cannot create the same address", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		first := mustOpen(t, path)
+		t.Cleanup(func() { _ = first.Close() })
+		second := mustOpen(t, path)
+		t.Cleanup(func() { _ = second.Close() })
+		u := mustParseURI(t, "scio://tags/critical")
+		require.NoError(t, first.CreateEntity(t.Context(), u, "", []byte("First.\n")))
+		// when
+		err := second.CreateEntity(t.Context(), u, "", []byte("Second.\n"))
+		// then
+		assert.ErrorIs(t, err, index.ErrAlreadyExists)
+		expected := []outboxRow{{
+			uri: "scio://tags/critical", path: "tags/critical.md", operation: "write",
+			content: sql.NullString{String: "First.\n", Valid: true},
+		}}
+		assert.Equal(t, expected, mustOutboxRows(t, path))
+	})
+}
+
+type outboxRow struct {
+	uri       string
+	path      string
+	operation string
+	content   sql.NullString
+}
+
+func mustOutboxRows(t testing.TB, path string) []outboxRow {
+	t.Helper()
+	db := mustOpenDB(t, path)
+
+	rows, err := db.Query("SELECT entity_uri, file_path, operation, file_content FROM outbox ORDER BY entity_uri")
+	if err != nil {
+		t.Fatalf("reading the outbox: unexpected error: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var result []outboxRow
+	for rows.Next() {
+		var row outboxRow
+		if err := rows.Scan(&row.uri, &row.path, &row.operation, &row.content); err != nil {
+			t.Fatalf("reading an outbox entry: unexpected error: %v", err)
+		}
+		result = append(result, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading the outbox: unexpected error: %v", err)
+	}
+	return result
+}
+
 func TestEntityPath(t *testing.T) {
 	t.Run("indexed address returns its path", func(t *testing.T) {
 		// given

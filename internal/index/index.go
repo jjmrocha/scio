@@ -100,6 +100,51 @@ func insertEntities(tx *sql.Tx, entities []storage.EntityFile) error {
 	return nil
 }
 
+var ErrAlreadyExists = errors.New("entity already exists")
+
+func (i *Index) CreateEntity(ctx context.Context, u *uri.URI, name string, content []byte) error {
+	tx, err := i.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to start a transaction: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	var exists bool
+
+	err = tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM entities WHERE uri = ?)", u.Raw).Scan(&exists)
+	if err != nil {
+		return fmt.Errorf("failed to look up %s: %w", u, err)
+	}
+
+	if exists {
+		return ErrAlreadyExists
+	}
+
+	path := storage.FilePath(u)
+
+	if err = insertEntities(tx, []storage.EntityFile{{URI: u, Name: name, Path: path}}); err != nil {
+		return err
+	}
+
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO outbox (entity_uri, file_path, operation, file_content) VALUES (?, ?, 'write', ?)
+ON CONFLICT (entity_uri) DO UPDATE SET
+    file_path = excluded.file_path,
+    operation = excluded.operation,
+    file_content = excluded.file_content`,
+		u.Raw, path, content)
+	if err != nil {
+		return fmt.Errorf("failed to queue the file of %s: %w", u, err)
+	}
+
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("failed to save %s: %w", u, err)
+	}
+
+	return nil
+}
+
 func (i *Index) Rebuild(
 	ctx context.Context,
 	apply func(PendingFile) error,

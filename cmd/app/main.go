@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/jjmrocha/scio/internal/outbox"
 	"github.com/jjmrocha/scio/internal/resources"
 	"github.com/jjmrocha/scio/internal/storage"
+	"github.com/jjmrocha/scio/internal/tools"
 )
 
 var version = "dev"
@@ -78,6 +80,7 @@ func run(ctx context.Context, root string, rebuild bool, transport mcp.Transport
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "scio", Version: version}, nil)
 	resources.Register(server, idx, root)
+	tools.Register(server, idx, worker.Wake, time.Now)
 
 	if err := server.Run(ctx, transport); err != nil && !errors.Is(err, context.Canceled) {
 		return fmt.Errorf("server stopped: %w", err)

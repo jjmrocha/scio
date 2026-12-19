@@ -230,6 +230,33 @@ func TestRun(t *testing.T) {
 		assert.NoError(t, <-done)
 	})
 
+	t.Run("created tag is written to its file", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		done := startRun(t.Context(), root, serverTransport)
+		session := mustConnect(t, clientTransport)
+		arguments := map[string]any{
+			"uri":              "scio://tags/critical",
+			"description":      "Marks the rules that must never break.",
+			"allowed-entities": []string{"concept"},
+		}
+		// when
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "tag_create", Arguments: arguments})
+		// then
+		require.NoError(t, err)
+		require.False(t, result.IsError)
+		require.Len(t, result.Content, 1)
+		text, ok := result.Content[0].(*mcp.TextContent)
+		require.True(t, ok)
+		assert.Eventually(t, func() bool {
+			content, readErr := os.ReadFile(filepath.Join(root, "tags", "critical.md"))
+			return readErr == nil && string(content) == text.Text
+		}, 5*time.Second, 10*time.Millisecond)
+		require.NoError(t, session.Close())
+		assert.NoError(t, <-done)
+	})
+
 	t.Run("serves the collection resources", func(t *testing.T) {
 		// given
 		root := t.TempDir()

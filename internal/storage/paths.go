@@ -32,6 +32,10 @@ func FileName(rootDir string, u *uri.URI) string {
 	}
 }
 
+func FilePath(u *uri.URI) string {
+	return filepath.ToSlash(FileName("", u))
+}
+
 func FileDir(rootDir string, u *uri.URI) string {
 	return filepath.Dir(FileName(rootDir, u))
 }
