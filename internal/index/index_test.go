@@ -280,6 +280,112 @@ func TestCreateEntity(t *testing.T) {
 		}
 	})
 
+	t.Run("records a child whose parent exists", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			parent   storage.EntityFile
+			childURI string
+		}{
+			{
+				name:     "domain inside its context",
+				parent:   storage.EntityFile{URI: mustParseURI(t, "scio://contexts/shop"), Name: "Shop", Path: "contexts/shop/context.md"},
+				childURI: "scio://contexts/shop/domains/pricing",
+			},
+			{
+				name: "concept inside its domain",
+				parent: storage.EntityFile{
+					URI: mustParseURI(t, "scio://contexts/shop/domains/pricing"), Name: "Pricing", Path: "contexts/shop/domains/pricing/domain.md",
+				},
+				childURI: "scio://contexts/shop/domains/pricing/concepts/discount",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				path := filepath.Join(t.TempDir(), "knowledge.db")
+				idx := mustOpen(t, path)
+				t.Cleanup(func() { _ = idx.Close() })
+				mustAddEntities(t, idx, tc.parent)
+				u := mustParseURI(t, tc.childURI)
+				// when
+				err := idx.CreateEntity(t.Context(), u, "Child", []byte("Child things.\n"))
+				// then
+				assert.NoError(t, err)
+				assert.Len(t, mustEntityRows(t, path), 2)
+				assert.Equal(t, []string{tc.childURI}, mustPendingAddresses(t, path))
+			})
+		}
+	})
+
+	t.Run("records a concept whose domain is still a pending write", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddEntities(t, idx, storage.EntityFile{URI: mustParseURI(t, "scio://contexts/shop"), Name: "Shop", Path: "contexts/shop/context.md"})
+		domain := mustParseURI(t, "scio://contexts/shop/domains/pricing")
+		require.NoError(t, idx.CreateEntity(t.Context(), domain, "Pricing", []byte("Prices.\n")))
+		u := mustParseURI(t, "scio://contexts/shop/domains/pricing/concepts/discount")
+		// when
+		err := idx.CreateEntity(t.Context(), u, "Discount", []byte("Discounts.\n"))
+		// then
+		assert.NoError(t, err)
+		expected := []string{"scio://contexts/shop/domains/pricing", "scio://contexts/shop/domains/pricing/concepts/discount"}
+		assert.Equal(t, expected, mustPendingAddresses(t, path))
+	})
+
+	t.Run("missing parent records nothing", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			existing []storage.EntityFile
+			childURI string
+		}{
+			{
+				name:     "domain without its context",
+				childURI: "scio://contexts/shop/domains/pricing",
+			},
+			{
+				name:     "concept without its domain, in an existing context",
+				existing: []storage.EntityFile{{URI: mustParseURI(t, "scio://contexts/shop"), Name: "Shop", Path: "contexts/shop/context.md"}},
+				childURI: "scio://contexts/shop/domains/pricing/concepts/discount",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				path := filepath.Join(t.TempDir(), "knowledge.db")
+				idx := mustOpen(t, path)
+				t.Cleanup(func() { _ = idx.Close() })
+				mustAddEntities(t, idx, tc.existing...)
+				u := mustParseURI(t, tc.childURI)
+				// when
+				err := idx.CreateEntity(t.Context(), u, "Child", []byte("Child things.\n"))
+				// then
+				assert.ErrorIs(t, err, index.ErrParentNotFound)
+				assert.Len(t, mustEntityRows(t, path), len(tc.existing))
+				assert.Empty(t, mustOutboxRows(t, path))
+			})
+		}
+	})
+
+	t.Run("taken address with a missing parent reports the taken address", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddEntities(t, idx, storage.EntityFile{
+			URI: mustParseURI(t, "scio://contexts/shop/domains/pricing"), Name: "Pricing", Path: "contexts/shop/domains/pricing/domain.md",
+		})
+		u := mustParseURI(t, "scio://contexts/shop/domains/pricing")
+		// when
+		err := idx.CreateEntity(t.Context(), u, "Pricing", []byte("Prices.\n"))
+		// then
+		assert.ErrorIs(t, err, index.ErrAlreadyExists)
+		assert.Empty(t, mustOutboxRows(t, path))
+	})
+
 	t.Run("taken address changes nothing", func(t *testing.T) {
 		// given
 		path := filepath.Join(t.TempDir(), "knowledge.db")

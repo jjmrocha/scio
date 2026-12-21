@@ -271,6 +271,195 @@ func TestTagCreate(t *testing.T) {
 	})
 }
 
+func TestEntityCreate(t *testing.T) {
+	for _, tc := range entityToolCases() {
+		t.Run(tc.tool, func(t *testing.T) {
+			t.Run("valid call returns the file and wakes the worker", func(t *testing.T) {
+				// given
+				server := mustServer(t, mustIndex(t))
+				mustCreateParents(t, server, tc)
+				before := server.wakeCount.Load()
+				arguments := entityArguments(tc.address, tc.name)
+				// when
+				result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.tool, Arguments: arguments})
+				// then
+				require.NoError(t, err)
+				assert.False(t, result.IsError)
+				assert.Equal(t, tc.expectedFile, mustResultText(t, result))
+				assert.Equal(t, before+1, server.wakeCount.Load())
+			})
+
+			t.Run("created entity can be read and is listed with its name", func(t *testing.T) {
+				// given
+				server := mustServer(t, mustIndex(t))
+				mustCreateParents(t, server, tc)
+				created := mustCallTool(t, server, tc.tool, entityArguments(tc.address, tc.name))
+				// when
+				result := mustReadText(t, server, tc.address)
+				// then
+				assert.Equal(t, created, result)
+				assert.JSONEq(t, mustListJSON(t, tc.address, tc.name), mustReadText(t, server, tc.collection))
+			})
+
+			t.Run("address is converted to lowercase and the name keeps its case", func(t *testing.T) {
+				// given
+				server := mustServer(t, mustIndex(t))
+				mustCreateParents(t, server, tc)
+				arguments := entityArguments(strings.ToUpper(tc.address), "E-Commerce Platform")
+				// when
+				result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.tool, Arguments: arguments})
+				// then
+				require.NoError(t, err)
+				require.False(t, result.IsError, mustResultText(t, result))
+				assert.Contains(t, mustResultText(t, result), "\nuri: "+tc.address+"\nname: E-Commerce Platform\n")
+				assert.JSONEq(t, mustListJSON(t, tc.address, "E-Commerce Platform"), mustReadText(t, server, tc.collection))
+			})
+
+			t.Run("name of exactly 200 multi-byte characters is accepted", func(t *testing.T) {
+				// given
+				server := mustServer(t, mustIndex(t))
+				mustCreateParents(t, server, tc)
+				name := strings.Repeat("é", 200)
+				arguments := entityArguments(tc.address, name)
+				// when
+				result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.tool, Arguments: arguments})
+				// then
+				require.NoError(t, err)
+				require.False(t, result.IsError, mustResultText(t, result))
+				assert.JSONEq(t, mustListJSON(t, tc.address, name), mustReadText(t, server, tc.collection))
+			})
+
+			t.Run("bad input records nothing", func(t *testing.T) {
+				badInputs := []struct {
+					name            string
+					argument        string
+					value           any
+					expectedCode    string
+					expectedDetails map[string]any
+				}{
+					{
+						name:            "address of another entity type",
+						argument:        "uri",
+						value:           tc.otherAddress,
+						expectedCode:    "INVALID_URI_FORMAT",
+						expectedDetails: map[string]any{"uri": tc.otherAddress, "expected_pattern": tc.pattern},
+					},
+					{
+						name:            "plain word instead of an address",
+						argument:        "uri",
+						value:           "shop",
+						expectedCode:    "INVALID_URI_FORMAT",
+						expectedDetails: map[string]any{"uri": "shop", "expected_pattern": tc.pattern},
+					},
+					{
+						name:            "blank name",
+						argument:        "name",
+						value:           " \t",
+						expectedCode:    "VALIDATION_FAILED",
+						expectedDetails: map[string]any{"field": "name", "value": " \t", "constraint": "must not be blank"},
+					},
+					{
+						name:            "name with a line feed",
+						argument:        "name",
+						value:           "Online\nShop",
+						expectedCode:    "VALIDATION_FAILED",
+						expectedDetails: map[string]any{"field": "name", "value": "Online\nShop", "constraint": "must be a single line"},
+					},
+					{
+						name:            "name with a carriage return",
+						argument:        "name",
+						value:           "Online\rShop",
+						expectedCode:    "VALIDATION_FAILED",
+						expectedDetails: map[string]any{"field": "name", "value": "Online\rShop", "constraint": "must be a single line"},
+					},
+					{
+						name:            "name of 201 characters",
+						argument:        "name",
+						value:           strings.Repeat("é", 201),
+						expectedCode:    "VALIDATION_FAILED",
+						expectedDetails: map[string]any{"field": "name", "value": float64(201), "constraint": "must be at most 200 characters"},
+					},
+					{
+						name:            "blank description",
+						argument:        "description",
+						value:           "  \n\t",
+						expectedCode:    "VALIDATION_FAILED",
+						expectedDetails: map[string]any{"field": "description", "value": "  \n\t", "constraint": "must not be blank"},
+					},
+					{
+						name:         "description one byte over 1 MiB",
+						argument:     "description",
+						value:        strings.Repeat("a", 1<<20+1),
+						expectedCode: "VALIDATION_FAILED",
+						expectedDetails: map[string]any{
+							"field": "description", "value": float64(1<<20 + 1), "constraint": "must be at most 1048576 bytes",
+						},
+					},
+				}
+
+				for _, bad := range badInputs {
+					t.Run(bad.name, func(t *testing.T) {
+						// given
+						server := mustServer(t, mustIndex(t))
+						mustCreateParents(t, server, tc)
+						before := server.wakeCount.Load()
+						arguments := entityArguments(tc.address, tc.name)
+						arguments[bad.argument] = bad.value
+						// when
+						result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.tool, Arguments: arguments})
+						// then
+						require.NoError(t, err)
+						assert.True(t, result.IsError)
+						toolErr := mustToolError(t, result)
+						assert.Equal(t, bad.expectedCode, toolErr.ErrorCode)
+						assert.Equal(t, bad.expectedDetails, toolErr.Details)
+						assert.JSONEq(t, `[]`, mustReadText(t, server, tc.collection))
+						assert.Equal(t, before, server.wakeCount.Load())
+					})
+				}
+			})
+
+			t.Run("second create of the same address", func(t *testing.T) {
+				// given
+				server := mustServer(t, mustIndex(t))
+				mustCreateParents(t, server, tc)
+				created := mustCallTool(t, server, tc.tool, entityArguments(tc.address, tc.name))
+				before := server.wakeCount.Load()
+				arguments := entityArguments(tc.address, "Another Name")
+				// when
+				result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.tool, Arguments: arguments})
+				// then
+				require.NoError(t, err)
+				assert.True(t, result.IsError)
+				toolErr := mustToolError(t, result)
+				assert.Equal(t, "ALREADY_EXISTS", toolErr.ErrorCode)
+				assert.Equal(t, map[string]any{"entity_type": tc.entityType, "uri": tc.address}, toolErr.Details)
+				assert.Equal(t, created, mustReadText(t, server, tc.address))
+				assert.Equal(t, before, server.wakeCount.Load())
+			})
+
+			if tc.expectedParentDetails != nil {
+				t.Run("missing parent records nothing", func(t *testing.T) {
+					// given
+					server := mustServer(t, mustIndex(t))
+					mustCreateParents(t, server, entityToolCase{parents: tc.parents[:len(tc.parents)-1]})
+					before := server.wakeCount.Load()
+					arguments := entityArguments(tc.address, tc.name)
+					// when
+					result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.tool, Arguments: arguments})
+					// then
+					require.NoError(t, err)
+					assert.True(t, result.IsError)
+					toolErr := mustToolError(t, result)
+					assert.Equal(t, "PARENT_NOT_FOUND", toolErr.ErrorCode)
+					assert.Equal(t, tc.expectedParentDetails, toolErr.Details)
+					assert.Equal(t, before, server.wakeCount.Load())
+				})
+			}
+		})
+	}
+}
+
 func TestRegister(t *testing.T) {
 	// given
 	server := mustServer(t, mustIndex(t))
@@ -278,13 +467,162 @@ func TestRegister(t *testing.T) {
 	result, err := server.session.ListTools(t.Context(), nil)
 	// then
 	require.NoError(t, err)
-	require.Len(t, result.Tools, 1)
-	tool := result.Tools[0]
-	assert.Equal(t, "tag_create", tool.Name)
-	assert.Equal(t, "Create Tag", tool.Title)
-	require.NotNil(t, tool.Annotations)
-	assert.Equal(t, new(false), tool.Annotations.DestructiveHint)
-	assert.Equal(t, new(false), tool.Annotations.OpenWorldHint)
+	expectedTitles := map[string]string{
+		"tag_create":     "Create Tag",
+		"context_create": "Create Context",
+		"domain_create":  "Create Domain",
+		"concept_create": "Create Concept",
+	}
+	require.Len(t, result.Tools, len(expectedTitles))
+	for _, tool := range result.Tools {
+		assert.Equal(t, expectedTitles[tool.Name], tool.Title, tool.Name)
+		require.NotNil(t, tool.Annotations, tool.Name)
+		assert.Equal(t, new(false), tool.Annotations.DestructiveHint, tool.Name)
+		assert.Equal(t, new(false), tool.Annotations.OpenWorldHint, tool.Name)
+	}
+}
+
+type toolCall struct {
+	tool    string
+	address string
+	name    string
+}
+
+type entityToolCase struct {
+	tool                  string
+	entityType            string
+	address               string
+	name                  string
+	collection            string
+	otherAddress          string
+	pattern               string
+	parents               []toolCall
+	expectedFile          string
+	expectedParentDetails map[string]any
+}
+
+func entityToolCases() []entityToolCase {
+	shop := toolCall{tool: "context_create", address: "scio://contexts/shop", name: "Shop"}
+	pricing := toolCall{tool: "domain_create", address: "scio://contexts/shop/domains/pricing", name: "Pricing"}
+
+	return []entityToolCase{
+		{
+			tool:         "context_create",
+			entityType:   "context",
+			address:      "scio://contexts/shop",
+			name:         "Shop",
+			collection:   "scio://contexts",
+			otherAddress: "scio://contexts/shop/domains/pricing",
+			pattern:      `^scio://contexts/[a-z0-9][a-z0-9-]*$`,
+			expectedFile: "---\n" +
+				"entity: context\n" +
+				"schema: 1\n" +
+				"uri: scio://contexts/shop\n" +
+				"name: Shop\n" +
+				"version: 1\n" +
+				"created: 2026-12-19T09:30:00Z\n" +
+				"last-update: 2026-12-19T09:30:00Z\n" +
+				"tags: []\n" +
+				"relations: []\n" +
+				"\n" +
+				"---\n" +
+				"Holds what the team knows about this subject.\n",
+		},
+		{
+			tool:         "domain_create",
+			entityType:   "domain",
+			address:      "scio://contexts/shop/domains/pricing",
+			name:         "Pricing",
+			collection:   "scio://contexts/shop/domains",
+			otherAddress: "scio://contexts/shop",
+			pattern:      `^scio://contexts/[a-z0-9][a-z0-9-]*/domains/[a-z0-9][a-z0-9-]*$`,
+			parents:      []toolCall{shop},
+			expectedFile: "---\n" +
+				"entity: domain\n" +
+				"schema: 1\n" +
+				"uri: scio://contexts/shop/domains/pricing\n" +
+				"name: Pricing\n" +
+				"version: 1\n" +
+				"created: 2026-12-19T09:30:00Z\n" +
+				"last-update: 2026-12-19T09:30:00Z\n" +
+				"tags: []\n" +
+				"relations: []\n" +
+				"\n" +
+				"---\n" +
+				"Holds what the team knows about this subject.\n",
+			expectedParentDetails: map[string]any{
+				"parent_type": "context",
+				"parent_uri":  "scio://contexts/shop",
+				"child_uri":   "scio://contexts/shop/domains/pricing",
+			},
+		},
+		{
+			tool:         "concept_create",
+			entityType:   "concept",
+			address:      "scio://contexts/shop/domains/pricing/concepts/discount",
+			name:         "Discount Calculation",
+			collection:   "scio://contexts/shop/domains/pricing/concepts",
+			otherAddress: "scio://contexts/shop/domains/pricing",
+			pattern:      `^scio://contexts/[a-z0-9][a-z0-9-]*/domains/[a-z0-9][a-z0-9-]*/concepts/[a-z0-9][a-z0-9-]*$`,
+			parents:      []toolCall{shop, pricing},
+			expectedFile: "---\n" +
+				"entity: concept\n" +
+				"schema: 1\n" +
+				"uri: scio://contexts/shop/domains/pricing/concepts/discount\n" +
+				"name: Discount Calculation\n" +
+				"version: 1\n" +
+				"created: 2026-12-19T09:30:00Z\n" +
+				"last-update: 2026-12-19T09:30:00Z\n" +
+				"tags: []\n" +
+				"relations: []\n" +
+				"sources: []\n" +
+				"\n" +
+				"---\n" +
+				"Holds what the team knows about this subject.\n",
+			expectedParentDetails: map[string]any{
+				"parent_type": "domain",
+				"parent_uri":  "scio://contexts/shop/domains/pricing",
+				"child_uri":   "scio://contexts/shop/domains/pricing/concepts/discount",
+			},
+		},
+	}
+}
+
+func entityArguments(address, name string) map[string]any {
+	return map[string]any{
+		"uri":         address,
+		"name":        name,
+		"description": "Holds what the team knows about this subject.",
+	}
+}
+
+func mustCreateParents(t testing.TB, server *testServer, tc entityToolCase) {
+	t.Helper()
+	for _, parent := range tc.parents {
+		mustCallTool(t, server, parent.tool, entityArguments(parent.address, parent.name))
+	}
+}
+
+func mustCallTool(t testing.TB, server *testServer, tool string, arguments map[string]any) string {
+	t.Helper()
+	result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: arguments})
+	if err != nil {
+		t.Fatalf("%s: unexpected error: %v", tool, err)
+	}
+	text := mustResultText(t, result)
+	if result.IsError {
+		t.Fatalf("%s: unexpected error result: %s", tool, text)
+	}
+	return text
+}
+
+func mustListJSON(t testing.TB, address, name string) string {
+	t.Helper()
+	data, err := json.Marshal([]map[string]string{{"uri": address, "name": name}})
+	if err != nil {
+		t.Fatalf("encoding the expected list: unexpected error: %v", err)
+	}
+	return string(data)
 }
 
 type testServer struct {

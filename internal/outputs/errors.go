@@ -3,6 +3,8 @@ package outputs
 import (
 	"encoding/json"
 	"fmt"
+
+	"github.com/jjmrocha/scio/internal/uri"
 )
 
 type AppError struct {
@@ -56,5 +58,26 @@ func AlreadyExists(entityType, uri string) *AppError {
 			"uri":         uri,
 		},
 		SuggestedAction: fmt.Sprintf("Read %s to use the existing %s, or choose another address", uri, entityType),
+	}
+}
+
+func ParentNotFound(child *uri.URI) *AppError {
+	parentURI, _ := child.ParentURI()
+
+	parentType := ""
+	if parent, err := uri.Parse(parentURI); err == nil {
+		parentType = parent.Entity
+	}
+
+	return &AppError{
+		Message:   fmt.Sprintf("the %s %s does not exist, so %s cannot be created", parentType, parentURI, child.Raw),
+		ErrorCode: ErrParentNotFound,
+		Details: map[string]any{
+			"parent_type": parentType,
+			"parent_uri":  parentURI,
+			"child_uri":   child.Raw,
+		},
+		SuggestedAction: fmt.Sprintf("Create the %s %s first, then retry", parentType, parentURI),
+		Recoverable:     true,
 	}
 }

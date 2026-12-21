@@ -257,6 +257,32 @@ func TestRun(t *testing.T) {
 		assert.NoError(t, <-done)
 	})
 
+	t.Run("created context, domain and concept are written to their files", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		done := startRun(t.Context(), root, serverTransport)
+		session := mustConnect(t, clientTransport)
+		contextText := mustCallTool(t, session, "context_create", "scio://contexts/shop", "Shop")
+		domainText := mustCallTool(t, session, "domain_create", "scio://contexts/shop/domains/pricing", "Pricing")
+		// when
+		conceptText := mustCallTool(t, session, "concept_create", "scio://contexts/shop/domains/pricing/concepts/discount", "Discount")
+		// then
+		expectedFiles := map[string]string{
+			filepath.Join("contexts", "shop", "context.md"):                        contextText,
+			filepath.Join("contexts", "shop", "domains", "pricing", "domain.md"):   domainText,
+			filepath.Join("contexts", "shop", "domains", "pricing", "discount.md"): conceptText,
+		}
+		for relPath, expected := range expectedFiles {
+			assert.Eventually(t, func() bool {
+				content, readErr := os.ReadFile(filepath.Join(root, relPath))
+				return readErr == nil && string(content) == expected
+			}, 5*time.Second, 10*time.Millisecond, relPath)
+		}
+		require.NoError(t, session.Close())
+		assert.NoError(t, <-done)
+	})
+
 	t.Run("serves the collection resources", func(t *testing.T) {
 		// given
 		root := t.TempDir()
@@ -351,4 +377,24 @@ func mustConnect(t testing.TB, transport mcp.Transport) *mcp.ClientSession {
 		t.Fatalf("client.Connect: unexpected error: %v", err)
 	}
 	return session
+}
+
+func mustCallTool(t testing.TB, session *mcp.ClientSession, tool, address, name string) string {
+	t.Helper()
+	arguments := map[string]any{"uri": address, "name": name, "description": "Holds what the team knows about this subject."}
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: arguments})
+	if err != nil {
+		t.Fatalf("%s: unexpected error: %v", tool, err)
+	}
+	if len(result.Content) != 1 {
+		t.Fatalf("%s: expected one content item, got %d", tool, len(result.Content))
+	}
+	text, ok := result.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("%s: expected text content, got %T", tool, result.Content[0])
+	}
+	if result.IsError {
+		t.Fatalf("%s: unexpected error result: %s", tool, text.Text)
+	}
+	return text.Text
 }

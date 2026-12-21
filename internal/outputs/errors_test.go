@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/jjmrocha/scio/internal/outputs"
+	"github.com/jjmrocha/scio/internal/uri"
 )
 
 func TestAppErrorError(t *testing.T) {
@@ -32,14 +33,15 @@ func TestAppErrorError(t *testing.T) {
 
 func TestConstructors(t *testing.T) {
 	tests := []struct {
-		name            string
-		build           func() *outputs.AppError
-		expectedCode    string
-		expectedDetails map[string]any
+		name                string
+		build               func(t testing.TB) *outputs.AppError
+		expectedCode        string
+		expectedDetails     map[string]any
+		expectedRecoverable bool
 	}{
 		{
 			name: "invalid address format",
-			build: func() *outputs.AppError {
+			build: func(testing.TB) *outputs.AppError {
 				return outputs.InvalidURIFormat("scio://tags/Bad_Tag", `^scio://tags/[a-z0-9][a-z0-9-]*$`)
 			},
 			expectedCode: outputs.ErrInvalidURIFormat,
@@ -50,7 +52,7 @@ func TestConstructors(t *testing.T) {
 		},
 		{
 			name: "failed validation",
-			build: func() *outputs.AppError {
+			build: func(testing.TB) *outputs.AppError {
 				return outputs.ValidationFailed("allowed-entities", "policy", "each value must be context, domain or concept")
 			},
 			expectedCode: outputs.ErrValidationFailed,
@@ -62,25 +64,60 @@ func TestConstructors(t *testing.T) {
 		},
 		{
 			name:         "address already taken",
-			build:        func() *outputs.AppError { return outputs.AlreadyExists("tag", "scio://tags/critical") },
+			build:        func(testing.TB) *outputs.AppError { return outputs.AlreadyExists("tag", "scio://tags/critical") },
 			expectedCode: outputs.ErrAlreadyExists,
 			expectedDetails: map[string]any{
 				"entity_type": "tag",
 				"uri":         "scio://tags/critical",
 			},
 		},
+		{
+			name: "missing context of a domain",
+			build: func(t testing.TB) *outputs.AppError {
+				return outputs.ParentNotFound(mustParseURI(t, "scio://contexts/shop/domains/pricing"))
+			},
+			expectedCode: outputs.ErrParentNotFound,
+			expectedDetails: map[string]any{
+				"parent_type": "context",
+				"parent_uri":  "scio://contexts/shop",
+				"child_uri":   "scio://contexts/shop/domains/pricing",
+			},
+			expectedRecoverable: true,
+		},
+		{
+			name: "missing domain of a concept",
+			build: func(t testing.TB) *outputs.AppError {
+				return outputs.ParentNotFound(mustParseURI(t, "scio://contexts/shop/domains/pricing/concepts/discount"))
+			},
+			expectedCode: outputs.ErrParentNotFound,
+			expectedDetails: map[string]any{
+				"parent_type": "domain",
+				"parent_uri":  "scio://contexts/shop/domains/pricing",
+				"child_uri":   "scio://contexts/shop/domains/pricing/concepts/discount",
+			},
+			expectedRecoverable: true,
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			// when
-			result := tc.build()
+			result := tc.build(t)
 			// then
 			assert.Equal(t, tc.expectedCode, result.ErrorCode)
 			assert.Equal(t, tc.expectedDetails, result.Details)
 			assert.NotEmpty(t, result.Message)
 			assert.NotEmpty(t, result.SuggestedAction)
-			assert.False(t, result.Recoverable)
+			assert.Equal(t, tc.expectedRecoverable, result.Recoverable)
 		})
 	}
+}
+
+func mustParseURI(t testing.TB, raw string) *uri.URI {
+	t.Helper()
+	u, err := uri.Parse(raw)
+	if err != nil {
+		t.Fatalf("uri.Parse(%q): unexpected error: %v", raw, err)
+	}
+	return u
 }

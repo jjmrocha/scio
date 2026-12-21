@@ -102,6 +102,8 @@ func insertEntities(tx *sql.Tx, entities []storage.EntityFile) error {
 
 var ErrAlreadyExists = errors.New("entity already exists")
 
+var ErrParentNotFound = errors.New("parent entity not found")
+
 func (i *Index) CreateEntity(ctx context.Context, u *uri.URI, name string, content []byte) error {
 	tx, err := i.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -110,15 +112,24 @@ func (i *Index) CreateEntity(ctx context.Context, u *uri.URI, name string, conte
 
 	defer func() { _ = tx.Rollback() }()
 
-	var exists bool
-
-	err = tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM entities WHERE uri = ?)", u.Raw).Scan(&exists)
+	exists, err := entityExists(ctx, tx, u.Raw)
 	if err != nil {
-		return fmt.Errorf("failed to look up %s: %w", u, err)
+		return err
 	}
 
 	if exists {
 		return ErrAlreadyExists
+	}
+
+	if parent, parentErr := u.ParentURI(); parentErr == nil {
+		exists, err = entityExists(ctx, tx, parent)
+		if err != nil {
+			return err
+		}
+
+		if !exists {
+			return ErrParentNotFound
+		}
 	}
 
 	path := storage.FilePath(u)
@@ -143,6 +154,17 @@ ON CONFLICT (entity_uri) DO UPDATE SET
 	}
 
 	return nil
+}
+
+func entityExists(ctx context.Context, tx *sql.Tx, address string) (bool, error) {
+	var exists bool
+
+	err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM entities WHERE uri = ?)", address).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("failed to look up %s: %w", address, err)
+	}
+
+	return exists, nil
 }
 
 func (i *Index) Rebuild(
