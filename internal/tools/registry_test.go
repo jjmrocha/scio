@@ -17,7 +17,10 @@ import (
 	"github.com/jjmrocha/scio/internal/tools"
 )
 
-const globalTagPattern = `^scio://tags/[a-z0-9][a-z0-9-]*$`
+const (
+	tagPattern      = `^scio://(contexts/[a-z0-9][a-z0-9-]*/)?tags/[a-z0-9][a-z0-9-]*$`
+	relationPattern = `^scio://(contexts/[a-z0-9][a-z0-9-]*/)?relations/[a-z0-9][a-z0-9-]*$`
+)
 
 // fixedNow is 10:30:00.5 in a zone one hour ahead of UTC, so a tag file must show 09:30:00 UTC.
 var fixedNow = time.Date(2026, 12, 19, 10, 30, 0, 500_000_000, time.FixedZone("UTC+1", 60*60))
@@ -71,6 +74,52 @@ func TestTagCreate(t *testing.T) {
 		// then
 		assert.Equal(t, "scio://tags/critical", mustParseTag(t, created).URI)
 		assert.JSONEq(t, `[{"uri":"scio://tags/critical"}]`, mustReadTagList(t, server))
+	})
+
+	t.Run("tag inside a context is listed only in that context", func(t *testing.T) {
+		// given
+		server := mustServer(t, mustIndex(t))
+		mustCallTool(t, server, "context_create", entityArguments("scio://contexts/shop", "Shop"))
+		// when
+		created := mustCreateTag(t, server, "scio://contexts/shop/tags/critical")
+		// then
+		assert.Equal(t, "scio://contexts/shop/tags/critical", mustParseTag(t, created).URI)
+		assert.Equal(t, created, mustReadText(t, server, "scio://contexts/shop/tags/critical"))
+		assert.JSONEq(t, `[{"uri":"scio://contexts/shop/tags/critical"}]`, mustReadText(t, server, "scio://contexts/shop/tags"))
+		assert.JSONEq(t, `[]`, mustReadTagList(t, server))
+	})
+
+	t.Run("same slug can exist globally and inside a context", func(t *testing.T) {
+		// given
+		server := mustServer(t, mustIndex(t))
+		mustCallTool(t, server, "context_create", entityArguments("scio://contexts/shop", "Shop"))
+		global := mustCreateTag(t, server, "scio://tags/critical")
+		// when
+		local := mustCreateTag(t, server, "scio://contexts/shop/tags/critical")
+		// then
+		assert.Equal(t, global, mustReadText(t, server, "scio://tags/critical"))
+		assert.Equal(t, local, mustReadText(t, server, "scio://contexts/shop/tags/critical"))
+	})
+
+	t.Run("missing context records nothing", func(t *testing.T) {
+		// given
+		server := mustServer(t, mustIndex(t))
+		arguments := validArguments()
+		arguments["uri"] = "scio://contexts/shop/tags/critical"
+		// when
+		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "tag_create", Arguments: arguments})
+		// then
+		require.NoError(t, err)
+		assert.True(t, result.IsError)
+		toolErr := mustToolError(t, result)
+		assert.Equal(t, "PARENT_NOT_FOUND", toolErr.ErrorCode)
+		assert.Equal(t, map[string]any{
+			"parent_type": "context",
+			"parent_uri":  "scio://contexts/shop",
+			"child_uri":   "scio://contexts/shop/tags/critical",
+		}, toolErr.Details)
+		assert.JSONEq(t, `[]`, mustReadTagList(t, server))
+		assert.Equal(t, int32(0), server.wakeCount.Load())
 	})
 
 	t.Run("cleans the allowed entity types", func(t *testing.T) {
@@ -148,32 +197,32 @@ func TestTagCreate(t *testing.T) {
 			expectedDetails map[string]any
 		}{
 			{
-				name:            "context tag address",
+				name:            "relation type address",
 				argument:        "uri",
-				value:           "scio://contexts/shop/tags/local",
+				value:           "scio://relations/implements",
 				expectedCode:    "INVALID_URI_FORMAT",
-				expectedDetails: map[string]any{"uri": "scio://contexts/shop/tags/local", "expected_pattern": globalTagPattern},
+				expectedDetails: map[string]any{"uri": "scio://relations/implements", "expected_pattern": tagPattern},
 			},
 			{
 				name:            "concept address",
 				argument:        "uri",
 				value:           "scio://contexts/shop/domains/rules/concepts/discount",
 				expectedCode:    "INVALID_URI_FORMAT",
-				expectedDetails: map[string]any{"uri": "scio://contexts/shop/domains/rules/concepts/discount", "expected_pattern": globalTagPattern},
+				expectedDetails: map[string]any{"uri": "scio://contexts/shop/domains/rules/concepts/discount", "expected_pattern": tagPattern},
 			},
 			{
 				name:            "plain word instead of an address",
 				argument:        "uri",
 				value:           "critical",
 				expectedCode:    "INVALID_URI_FORMAT",
-				expectedDetails: map[string]any{"uri": "critical", "expected_pattern": globalTagPattern},
+				expectedDetails: map[string]any{"uri": "critical", "expected_pattern": tagPattern},
 			},
 			{
 				name:            "slug with an underscore",
 				argument:        "uri",
 				value:           "scio://tags/business_rule",
 				expectedCode:    "INVALID_URI_FORMAT",
-				expectedDetails: map[string]any{"uri": "scio://tags/business_rule", "expected_pattern": globalTagPattern},
+				expectedDetails: map[string]any{"uri": "scio://tags/business_rule", "expected_pattern": tagPattern},
 			},
 			{
 				name:            "blank description",
@@ -263,6 +312,278 @@ func TestTagCreate(t *testing.T) {
 		arguments := validArguments()
 		// when
 		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "tag_create", Arguments: arguments})
+		// then
+		require.NoError(t, err)
+		assert.True(t, result.IsError)
+		assert.Contains(t, mustResultText(t, result), "database is closed")
+		assert.Equal(t, int32(0), server.wakeCount.Load())
+	})
+}
+
+func TestRelationCreate(t *testing.T) {
+	t.Run("valid call returns the relation type file and wakes the worker", func(t *testing.T) {
+		// given
+		server := mustServer(t, mustIndex(t))
+		arguments := relationArguments("scio://relations/implements")
+		// when
+		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "relation_create", Arguments: arguments})
+		// then
+		require.NoError(t, err)
+		assert.False(t, result.IsError)
+		expected := "---\n" +
+			"entity: relation\n" +
+			"schema: 1\n" +
+			"uri: scio://relations/implements\n" +
+			"version: 1\n" +
+			"created: 2026-12-19T09:30:00Z\n" +
+			"last-update: 2026-12-19T09:30:00Z\n" +
+			"allowed-source-entities:\n" +
+			"    - concept\n" +
+			"allowed-target-entities:\n" +
+			"    - domain\n" +
+			"    - concept\n" +
+			"transitive: true\n" +
+			"symmetric: false\n" +
+			"\n" +
+			"---\n" +
+			"A business rule implements a policy.\n"
+		assert.Equal(t, expected, mustResultText(t, result))
+		assert.Equal(t, int32(1), server.wakeCount.Load())
+	})
+
+	t.Run("created relation type is listed only in its own scope", func(t *testing.T) {
+		tests := []struct {
+			name            string
+			address         string
+			expectedGlobal  string
+			expectedContext string
+		}{
+			{
+				name:            "global",
+				address:         "scio://relations/implements",
+				expectedGlobal:  `[{"uri":"scio://relations/implements"}]`,
+				expectedContext: `[]`,
+			},
+			{
+				name:            "inside a context",
+				address:         "scio://contexts/shop/relations/implements",
+				expectedGlobal:  `[]`,
+				expectedContext: `[{"uri":"scio://contexts/shop/relations/implements"}]`,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				server := mustServer(t, mustIndex(t))
+				mustCallTool(t, server, "context_create", entityArguments("scio://contexts/shop", "Shop"))
+				// when
+				created := mustCallTool(t, server, "relation_create", relationArguments(tc.address))
+				// then
+				assert.Equal(t, tc.address, mustParseRelationType(t, created).URI)
+				assert.Equal(t, created, mustReadText(t, server, tc.address))
+				assert.JSONEq(t, tc.expectedGlobal, mustReadText(t, server, "scio://relations"))
+				assert.JSONEq(t, tc.expectedContext, mustReadText(t, server, "scio://contexts/shop/relations"))
+			})
+		}
+	})
+
+	t.Run("same slug can exist globally and inside a context", func(t *testing.T) {
+		// given
+		server := mustServer(t, mustIndex(t))
+		mustCallTool(t, server, "context_create", entityArguments("scio://contexts/shop", "Shop"))
+		global := mustCallTool(t, server, "relation_create", relationArguments("scio://relations/implements"))
+		// when
+		local := mustCallTool(t, server, "relation_create", relationArguments("scio://contexts/shop/relations/implements"))
+		// then
+		assert.Equal(t, global, mustReadText(t, server, "scio://relations/implements"))
+		assert.Equal(t, local, mustReadText(t, server, "scio://contexts/shop/relations/implements"))
+	})
+
+	t.Run("cleans the input", func(t *testing.T) {
+		all := []string{"context", "domain", "concept"}
+
+		tests := []struct {
+			name            string
+			argument        string
+			value           any
+			expectedSources []string
+			expectedTargets []string
+		}{
+			{name: "uppercase address", argument: "uri", value: "scio://relations/Implements", expectedSources: []string{"concept"}, expectedTargets: []string{"domain", "concept"}},
+			{name: "uppercase and repeated sources", argument: "allowed-source-entities", value: []string{"Domain", "CONTEXT", "domain"}, expectedSources: []string{"context", "domain"}, expectedTargets: []string{"domain", "concept"}},
+			{name: "empty sources allow all types", argument: "allowed-source-entities", value: []string{}, expectedSources: all, expectedTargets: []string{"domain", "concept"}},
+			{name: "null sources allow all types", argument: "allowed-source-entities", value: nil, expectedSources: all, expectedTargets: []string{"domain", "concept"}},
+			{name: "empty targets allow all types", argument: "allowed-target-entities", value: []string{}, expectedSources: []string{"concept"}, expectedTargets: all},
+			{name: "null targets allow all types", argument: "allowed-target-entities", value: nil, expectedSources: []string{"concept"}, expectedTargets: all},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				server := mustServer(t, mustIndex(t))
+				arguments := relationArguments("scio://relations/implements")
+				arguments[tc.argument] = tc.value
+				// when
+				result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "relation_create", Arguments: arguments})
+				// then
+				require.NoError(t, err)
+				require.False(t, result.IsError, mustResultText(t, result))
+				relation := mustParseRelationType(t, mustResultText(t, result))
+				assert.Equal(t, "scio://relations/implements", relation.URI)
+				assert.Equal(t, tc.expectedSources, relation.AllowedSourceEntities)
+				assert.Equal(t, tc.expectedTargets, relation.AllowedTargetEntities)
+			})
+		}
+	})
+
+	t.Run("keeps transitive and symmetric apart", func(t *testing.T) {
+		// given
+		server := mustServer(t, mustIndex(t))
+		arguments := relationArguments("scio://relations/related-to")
+		arguments["transitive"] = false
+		arguments["symmetric"] = true
+		// when
+		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "relation_create", Arguments: arguments})
+		// then
+		require.NoError(t, err)
+		require.False(t, result.IsError, mustResultText(t, result))
+		relation := mustParseRelationType(t, mustResultText(t, result))
+		assert.False(t, relation.Transitive)
+		assert.True(t, relation.Symmetric)
+	})
+
+	t.Run("bad input records nothing", func(t *testing.T) {
+		tests := []struct {
+			name            string
+			argument        string
+			value           any
+			expectedCode    string
+			expectedDetails map[string]any
+		}{
+			{
+				name:            "tag address",
+				argument:        "uri",
+				value:           "scio://tags/critical",
+				expectedCode:    "INVALID_URI_FORMAT",
+				expectedDetails: map[string]any{"uri": "scio://tags/critical", "expected_pattern": relationPattern},
+			},
+			{
+				name:            "plain word instead of an address",
+				argument:        "uri",
+				value:           "implements",
+				expectedCode:    "INVALID_URI_FORMAT",
+				expectedDetails: map[string]any{"uri": "implements", "expected_pattern": relationPattern},
+			},
+			{
+				name:            "blank description",
+				argument:        "description",
+				value:           "  \n\t",
+				expectedCode:    "VALIDATION_FAILED",
+				expectedDetails: map[string]any{"field": "description", "value": "  \n\t", "constraint": "must not be blank"},
+			},
+			{
+				name:            "description one byte over 1 MiB",
+				argument:        "description",
+				value:           strings.Repeat("a", 1<<20+1),
+				expectedCode:    "VALIDATION_FAILED",
+				expectedDetails: map[string]any{"field": "description", "value": float64(1<<20 + 1), "constraint": "must be at most 1048576 bytes"},
+			},
+			{
+				name:         "unknown source type",
+				argument:     "allowed-source-entities",
+				value:        []string{"concept", "Policy"},
+				expectedCode: "VALIDATION_FAILED",
+				expectedDetails: map[string]any{
+					"field": "allowed-source-entities", "value": "Policy", "constraint": "each value must be context, domain or concept",
+				},
+			},
+			{
+				name:         "unknown target type",
+				argument:     "allowed-target-entities",
+				value:        []string{"tag"},
+				expectedCode: "VALIDATION_FAILED",
+				expectedDetails: map[string]any{
+					"field": "allowed-target-entities", "value": "tag", "constraint": "each value must be context, domain or concept",
+				},
+			},
+			{
+				name:         "missing context",
+				argument:     "uri",
+				value:        "scio://contexts/shop/relations/implements",
+				expectedCode: "PARENT_NOT_FOUND",
+				expectedDetails: map[string]any{
+					"parent_type": "context",
+					"parent_uri":  "scio://contexts/shop",
+					"child_uri":   "scio://contexts/shop/relations/implements",
+				},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				server := mustServer(t, mustIndex(t))
+				arguments := relationArguments("scio://relations/implements")
+				arguments[tc.argument] = tc.value
+				// when
+				result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "relation_create", Arguments: arguments})
+				// then
+				require.NoError(t, err)
+				assert.True(t, result.IsError)
+				toolErr := mustToolError(t, result)
+				assert.Equal(t, tc.expectedCode, toolErr.ErrorCode)
+				assert.Equal(t, tc.expectedDetails, toolErr.Details)
+				assert.JSONEq(t, `[]`, mustReadText(t, server, "scio://relations"))
+				assert.Equal(t, int32(0), server.wakeCount.Load())
+			})
+		}
+	})
+
+	t.Run("second create of the same relation type", func(t *testing.T) {
+		// given
+		server := mustServer(t, mustIndex(t))
+		created := mustCallTool(t, server, "relation_create", relationArguments("scio://relations/implements"))
+		arguments := relationArguments("scio://relations/implements")
+		arguments["description"] = "Another meaning."
+		// when
+		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "relation_create", Arguments: arguments})
+		// then
+		require.NoError(t, err)
+		assert.True(t, result.IsError)
+		toolErr := mustToolError(t, result)
+		assert.Equal(t, "ALREADY_EXISTS", toolErr.ErrorCode)
+		assert.Equal(t, map[string]any{"entity_type": "relation", "uri": "scio://relations/implements"}, toolErr.Details)
+		assert.Equal(t, created, mustReadText(t, server, "scio://relations/implements"))
+		assert.Equal(t, int32(1), server.wakeCount.Load())
+	})
+
+	t.Run("every parameter is required", func(t *testing.T) {
+		for argument := range relationArguments("scio://relations/implements") {
+			t.Run(argument, func(t *testing.T) {
+				// given
+				server := mustServer(t, mustIndex(t))
+				arguments := relationArguments("scio://relations/implements")
+				delete(arguments, argument)
+				// when
+				result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "relation_create", Arguments: arguments})
+				// then
+				require.NoError(t, err)
+				assert.True(t, result.IsError)
+				assert.Contains(t, mustResultText(t, result), `missing properties: ["`+argument+`"]`)
+				assert.Equal(t, int32(0), server.wakeCount.Load())
+			})
+		}
+	})
+
+	t.Run("closed index", func(t *testing.T) {
+		// given
+		idx := mustIndex(t)
+		server := mustServer(t, idx)
+		require.NoError(t, idx.Close())
+		arguments := relationArguments("scio://relations/implements")
+		// when
+		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "relation_create", Arguments: arguments})
 		// then
 		require.NoError(t, err)
 		assert.True(t, result.IsError)
@@ -468,10 +789,11 @@ func TestRegister(t *testing.T) {
 	// then
 	require.NoError(t, err)
 	expectedTitles := map[string]string{
-		"tag_create":     "Create Tag",
-		"context_create": "Create Context",
-		"domain_create":  "Create Domain",
-		"concept_create": "Create Concept",
+		"tag_create":      "Create Tag",
+		"relation_create": "Create Relation Type",
+		"context_create":  "Create Context",
+		"domain_create":   "Create Domain",
+		"concept_create":  "Create Concept",
 	}
 	require.Len(t, result.Tools, len(expectedTitles))
 	for _, tool := range result.Tools {
@@ -643,6 +965,17 @@ func validArguments() map[string]any {
 	}
 }
 
+func relationArguments(address string) map[string]any {
+	return map[string]any{
+		"uri":                     address,
+		"description":             "A business rule implements a policy.",
+		"allowed-source-entities": []string{"concept"},
+		"allowed-target-entities": []string{"concept", "domain"},
+		"transitive":              true,
+		"symmetric":               false,
+	}
+}
+
 func mustIndex(t testing.TB) *index.Index {
 	t.Helper()
 	idx, err := index.Open(":memory:")
@@ -720,6 +1053,15 @@ func mustParseTag(t testing.TB, content string) *model.Tag {
 		t.Fatalf("model.ParseTag: unexpected error: %v", err)
 	}
 	return tag
+}
+
+func mustParseRelationType(t testing.TB, content string) *model.RelationType {
+	t.Helper()
+	relation, err := model.ParseRelationType(content)
+	if err != nil {
+		t.Fatalf("model.ParseRelationType: unexpected error: %v", err)
+	}
+	return relation
 }
 
 func mustReadText(t testing.TB, server *testServer, rawURI string) string {

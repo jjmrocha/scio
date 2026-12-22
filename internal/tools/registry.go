@@ -21,7 +21,8 @@ import (
 var tagCreateTool = &mcp.Tool{
 	Name:  "tag_create",
 	Title: "Create Tag",
-	Description: "Creates a global tag. The uri is its permanent address, such as scio://tags/critical. " +
+	Description: "Creates a tag, either global or inside an existing context. " +
+		"The uri is its permanent address, such as scio://tags/critical or scio://contexts/ecommerce/tags/local-tag. " +
 		"Returns the created tag as Markdown with a YAML header.",
 	Annotations: &mcp.ToolAnnotations{
 		DestructiveHint: new(false),
@@ -30,13 +31,13 @@ var tagCreateTool = &mcp.Tool{
 }
 
 type tagCreateInput struct {
-	URI             string   `json:"uri" jsonschema:"the tag address, such as scio://tags/critical"`
+	URI             string   `json:"uri" jsonschema:"the tag address, such as scio://tags/critical (global) or scio://contexts/ecommerce/tags/local-tag (inside a context)"`
 	Description     string   `json:"description" jsonschema:"what the tag means and when to apply it"`
 	AllowedEntities []string `json:"allowed-entities" jsonschema:"the entity types the tag may be applied to: context, domain and concept. An empty list allows all three."`
 }
 
 func (h *handlers) tagCreate(ctx context.Context, _ *mcp.CallToolRequest, in tagCreateInput) (*mcp.CallToolResult, any, error) {
-	u, err := parseAddress(in.URI, globalTagAddress)
+	u, err := parseAddress(in.URI, tagAddress)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -46,7 +47,7 @@ func (h *handlers) tagCreate(ctx context.Context, _ *mcp.CallToolRequest, in tag
 		return nil, nil, err
 	}
 
-	allowed, err := allowedEntities(in.AllowedEntities)
+	allowed, err := allowedEntities("allowed-entities", in.AllowedEntities)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -62,6 +63,70 @@ func (h *handlers) tagCreate(ctx context.Context, _ *mcp.CallToolRequest, in tag
 		LastUpdate:      timestamp,
 		AllowedEntities: allowed,
 		Body:            body,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return h.createEntity(ctx, u, "", content)
+}
+
+var relationCreateTool = &mcp.Tool{
+	Name:  "relation_create",
+	Title: "Create Relation Type",
+	Description: "Creates a relation type: a named kind of link between entities, either global or inside an existing context. " +
+		"The uri is its permanent address, such as scio://relations/implements or scio://contexts/ecommerce/relations/local-rel. " +
+		"Returns the created relation type as Markdown with a YAML header.",
+	Annotations: &mcp.ToolAnnotations{
+		DestructiveHint: new(false),
+		OpenWorldHint:   new(false),
+	},
+}
+
+type relationCreateInput struct {
+	URI                   string   `json:"uri" jsonschema:"the relation type address, such as scio://relations/implements (global) or scio://contexts/ecommerce/relations/local-rel (inside a context)"`
+	Description           string   `json:"description" jsonschema:"what the relation type means and how to use it"`
+	AllowedSourceEntities []string `json:"allowed-source-entities" jsonschema:"the entity types a link may start from: context, domain and concept. An empty list allows all three."`
+	AllowedTargetEntities []string `json:"allowed-target-entities" jsonschema:"the entity types a link may point to: context, domain and concept. An empty list allows all three."`
+	Transitive            bool     `json:"transitive" jsonschema:"true when A linked to B and B linked to C means that A is also linked to C"`
+	Symmetric             bool     `json:"symmetric" jsonschema:"true when A linked to B means that B is also linked to A"`
+}
+
+func (h *handlers) relationCreate(ctx context.Context, _ *mcp.CallToolRequest, in relationCreateInput) (*mcp.CallToolResult, any, error) {
+	u, err := parseAddress(in.URI, relationAddress)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	body, err := descriptionBody(in.Description)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	sources, err := allowedEntities("allowed-source-entities", in.AllowedSourceEntities)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	targets, err := allowedEntities("allowed-target-entities", in.AllowedTargetEntities)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	timestamp := h.timestamp()
+
+	content, err := model.EncodeRelationType(&model.RelationType{
+		Entity:                model.EntityTypeRelation,
+		Schema:                schemaVersion,
+		URI:                   u.Raw,
+		Version:               firstVersion,
+		Created:               timestamp,
+		LastUpdate:            timestamp,
+		AllowedSourceEntities: sources,
+		AllowedTargetEntities: targets,
+		Transitive:            in.Transitive,
+		Symmetric:             in.Symmetric,
+		Body:                  body,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -233,14 +298,17 @@ func (h *handlers) createEntity(ctx context.Context, u *uri.URI, name, content s
 
 type addressRule struct {
 	entityType string
-	inContext  bool
 	pattern    string
 }
 
 var (
-	globalTagAddress = addressRule{
+	tagAddress = addressRule{
 		entityType: model.EntityTypeTag,
-		pattern:    `^scio://tags/[a-z0-9][a-z0-9-]*$`,
+		pattern:    `^scio://(contexts/[a-z0-9][a-z0-9-]*/)?tags/[a-z0-9][a-z0-9-]*$`,
+	}
+	relationAddress = addressRule{
+		entityType: model.EntityTypeRelation,
+		pattern:    `^scio://(contexts/[a-z0-9][a-z0-9-]*/)?relations/[a-z0-9][a-z0-9-]*$`,
 	}
 	contextAddress = addressRule{
 		entityType: model.EntityTypeContext,
@@ -248,19 +316,17 @@ var (
 	}
 	domainAddress = addressRule{
 		entityType: model.EntityTypeDomain,
-		inContext:  true,
 		pattern:    `^scio://contexts/[a-z0-9][a-z0-9-]*/domains/[a-z0-9][a-z0-9-]*$`,
 	}
 	conceptAddress = addressRule{
 		entityType: model.EntityTypeConcept,
-		inContext:  true,
 		pattern:    `^scio://contexts/[a-z0-9][a-z0-9-]*/domains/[a-z0-9][a-z0-9-]*/concepts/[a-z0-9][a-z0-9-]*$`,
 	}
 )
 
 func parseAddress(raw string, rule addressRule) (*uri.URI, error) {
 	u, err := uri.Parse(strings.ToLower(raw))
-	if err != nil || u.Entity != rule.entityType || (u.Context != nil) != rule.inContext {
+	if err != nil || u.Entity != rule.entityType {
 		return nil, outputs.InvalidURIFormat(raw, rule.pattern)
 	}
 
@@ -302,12 +368,12 @@ func descriptionBody(description string) (string, error) {
 	return description, nil
 }
 
-// taggableTypes is also the order in which a tag file lists its allowed entity types.
-var taggableTypes = []string{model.EntityTypeContext, model.EntityTypeDomain, model.EntityTypeConcept}
+// knowledgeTypes is also the order in which a file lists its allowed entity types.
+var knowledgeTypes = []string{model.EntityTypeContext, model.EntityTypeDomain, model.EntityTypeConcept}
 
-func allowedEntities(values []string) ([]string, error) {
+func allowedEntities(field string, values []string) ([]string, error) {
 	if len(values) == 0 {
-		return slices.Clone(taggableTypes), nil
+		return slices.Clone(knowledgeTypes), nil
 	}
 
 	chosen := sets.New[string]()
@@ -315,12 +381,12 @@ func allowedEntities(values []string) ([]string, error) {
 	for _, value := range values {
 		entityType := strings.ToLower(value)
 
-		if !slices.Contains(taggableTypes, entityType) {
-			return nil, outputs.ValidationFailed("allowed-entities", value, "each value must be context, domain or concept")
+		if !slices.Contains(knowledgeTypes, entityType) {
+			return nil, outputs.ValidationFailed(field, value, "each value must be context, domain or concept")
 		}
 
 		chosen.Add(entityType)
 	}
 
-	return fn.Filter(taggableTypes, chosen.Contains), nil
+	return fn.Filter(knowledgeTypes, chosen.Contains), nil
 }

@@ -24,6 +24,7 @@ func Register(server *mcp.Server, idx *index.Index, wake func(), now func() time
 	h := &handlers{idx: idx, wake: wake, now: now}
 
 	mcp.AddTool(server, tagCreateTool, h.tagCreate)
+	mcp.AddTool(server, relationCreateTool, h.relationCreate)
 	mcp.AddTool(server, contextCreateTool, h.contextCreate)
 	mcp.AddTool(server, domainCreateTool, h.domainCreate)
 	mcp.AddTool(server, conceptCreateTool, h.conceptCreate)

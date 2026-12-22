@@ -263,15 +263,51 @@ func TestRun(t *testing.T) {
 		serverTransport, clientTransport := mcp.NewInMemoryTransports()
 		done := startRun(t.Context(), root, serverTransport)
 		session := mustConnect(t, clientTransport)
-		contextText := mustCallTool(t, session, "context_create", "scio://contexts/shop", "Shop")
-		domainText := mustCallTool(t, session, "domain_create", "scio://contexts/shop/domains/pricing", "Pricing")
+		contextText := mustCallTool(t, session, "context_create", entityArguments("scio://contexts/shop", "Shop"))
+		domainText := mustCallTool(t, session, "domain_create", entityArguments("scio://contexts/shop/domains/pricing", "Pricing"))
 		// when
-		conceptText := mustCallTool(t, session, "concept_create", "scio://contexts/shop/domains/pricing/concepts/discount", "Discount")
+		conceptText := mustCallTool(t, session, "concept_create", entityArguments("scio://contexts/shop/domains/pricing/concepts/discount", "Discount"))
 		// then
 		expectedFiles := map[string]string{
 			filepath.Join("contexts", "shop", "context.md"):                        contextText,
 			filepath.Join("contexts", "shop", "domains", "pricing", "domain.md"):   domainText,
 			filepath.Join("contexts", "shop", "domains", "pricing", "discount.md"): conceptText,
+		}
+		for relPath, expected := range expectedFiles {
+			assert.Eventually(t, func() bool {
+				content, readErr := os.ReadFile(filepath.Join(root, relPath))
+				return readErr == nil && string(content) == expected
+			}, 5*time.Second, 10*time.Millisecond, relPath)
+		}
+		require.NoError(t, session.Close())
+		assert.NoError(t, <-done)
+	})
+
+	t.Run("created tag and relation type inside a context are written to their files", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		done := startRun(t.Context(), root, serverTransport)
+		session := mustConnect(t, clientTransport)
+		mustCallTool(t, session, "context_create", entityArguments("scio://contexts/shop", "Shop"))
+		tagText := mustCallTool(t, session, "tag_create", map[string]any{
+			"uri":              "scio://contexts/shop/tags/critical",
+			"description":      "Marks the rules that must never break.",
+			"allowed-entities": []string{"concept"},
+		})
+		// when
+		relationText := mustCallTool(t, session, "relation_create", map[string]any{
+			"uri":                     "scio://contexts/shop/relations/implements",
+			"description":             "A business rule implements a policy.",
+			"allowed-source-entities": []string{"concept"},
+			"allowed-target-entities": []string{"concept", "domain"},
+			"transitive":              false,
+			"symmetric":               false,
+		})
+		// then
+		expectedFiles := map[string]string{
+			filepath.Join("contexts", "shop", "tags", "critical.md"):        tagText,
+			filepath.Join("contexts", "shop", "relations", "implements.md"): relationText,
 		}
 		for relPath, expected := range expectedFiles {
 			assert.Eventually(t, func() bool {
@@ -379,9 +415,12 @@ func mustConnect(t testing.TB, transport mcp.Transport) *mcp.ClientSession {
 	return session
 }
 
-func mustCallTool(t testing.TB, session *mcp.ClientSession, tool, address, name string) string {
+func entityArguments(address, name string) map[string]any {
+	return map[string]any{"uri": address, "name": name, "description": "Holds what the team knows about this subject."}
+}
+
+func mustCallTool(t testing.TB, session *mcp.ClientSession, tool string, arguments map[string]any) string {
 	t.Helper()
-	arguments := map[string]any{"uri": address, "name": name, "description": "Holds what the team knows about this subject."}
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: arguments})
 	if err != nil {
 		t.Fatalf("%s: unexpected error: %v", tool, err)
