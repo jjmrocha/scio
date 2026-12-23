@@ -7,6 +7,8 @@ import (
 	"github.com/jjmrocha/scio/internal/uri"
 )
 
+const detailURI = "uri"
+
 type AppError struct {
 	Message         string         `json:"error"`
 	ErrorCode       string         `json:"error_code"`
@@ -29,7 +31,7 @@ func InvalidURIFormat(value, expectedPattern string) *AppError {
 		Message:   fmt.Sprintf("%q is not a valid address", value),
 		ErrorCode: ErrInvalidURIFormat,
 		Details: map[string]any{
-			"uri":              value,
+			detailURI:          value,
 			"expected_pattern": expectedPattern,
 		},
 		SuggestedAction: "Use an address that matches " + expectedPattern,
@@ -55,9 +57,47 @@ func AlreadyExists(entityType, uri string) *AppError {
 		ErrorCode: ErrAlreadyExists,
 		Details: map[string]any{
 			"entity_type": entityType,
-			"uri":         uri,
+			detailURI:     uri,
 		},
 		SuggestedAction: fmt.Sprintf("Read %s to use the existing %s, or choose another address", uri, entityType),
+	}
+}
+
+func NotFound(entityType, uri string) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("the %s %s does not exist", entityType, uri),
+		ErrorCode: ErrNotFound,
+		Details: map[string]any{
+			"entity_type": entityType,
+			detailURI:     uri,
+		},
+		SuggestedAction: fmt.Sprintf("Check the address, or create the %s first", entityType),
+	}
+}
+
+func VersionConflict(uri string, expected, current int) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("%s has version %d, not the expected version %d", uri, current, expected),
+		ErrorCode: ErrVersionConflict,
+		Details: map[string]any{
+			"expected_version": expected,
+			"current_version":  current,
+			"entity_uri":       uri,
+		},
+		SuggestedAction: fmt.Sprintf("Read %s again, merge your changes, then retry with its current version", uri),
+		Recoverable:     true,
+	}
+}
+
+func SchemaUnsupported(schema, supported int) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("the file has schema %d, but the server supports only schema %d", schema, supported),
+		ErrorCode: ErrSchemaUnsupported,
+		Details: map[string]any{
+			"schema":             schema,
+			"supported_versions": []int{supported},
+		},
+		SuggestedAction: fmt.Sprintf("Ask the user to convert the file to schema %d", supported),
 	}
 }
 

@@ -72,6 +72,35 @@ func TestConstructors(t *testing.T) {
 			},
 		},
 		{
+			name:         "unknown entity",
+			build:        func(testing.TB) *outputs.AppError { return outputs.NotFound("tag", "scio://tags/critical") },
+			expectedCode: outputs.ErrNotFound,
+			expectedDetails: map[string]any{
+				"entity_type": "tag",
+				"uri":         "scio://tags/critical",
+			},
+		},
+		{
+			name:         "outdated version",
+			build:        func(testing.TB) *outputs.AppError { return outputs.VersionConflict("scio://tags/critical", 5, 7) },
+			expectedCode: outputs.ErrVersionConflict,
+			expectedDetails: map[string]any{
+				"expected_version": 5,
+				"current_version":  7,
+				"entity_uri":       "scio://tags/critical",
+			},
+			expectedRecoverable: true,
+		},
+		{
+			name:         "unknown file schema",
+			build:        func(testing.TB) *outputs.AppError { return outputs.SchemaUnsupported(2, 1) },
+			expectedCode: outputs.ErrSchemaUnsupported,
+			expectedDetails: map[string]any{
+				"schema":             2,
+				"supported_versions": []int{1},
+			},
+		},
+		{
 			name: "missing context of a domain",
 			build: func(t testing.TB) *outputs.AppError {
 				return outputs.ParentNotFound(mustParseURI(t, "scio://contexts/shop/domains/pricing"))

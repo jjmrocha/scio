@@ -80,7 +80,7 @@ func run(ctx context.Context, root string, rebuild bool, transport mcp.Transport
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "scio", Version: version}, nil)
 	resources.Register(server, idx, root)
-	tools.Register(server, idx, worker.Wake, time.Now)
+	tools.Register(server, idx, root, worker.Wake, time.Now)
 
 	if err := server.Run(ctx, transport); err != nil && !errors.Is(err, context.Canceled) {
 		return fmt.Errorf("server stopped: %w", err)

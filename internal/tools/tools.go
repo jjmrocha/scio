@@ -15,19 +15,26 @@ const firstVersion = 1
 const maxDescriptionBytes = 1 << 20
 
 type handlers struct {
-	idx  *index.Index
-	wake func()
-	now  func() time.Time
+	idx     *index.Index
+	rootDir string
+	wake    func()
+	now     func() time.Time
 }
 
-func Register(server *mcp.Server, idx *index.Index, wake func(), now func() time.Time) {
-	h := &handlers{idx: idx, wake: wake, now: now}
+func Register(server *mcp.Server, idx *index.Index, rootDir string, wake func(), now func() time.Time) {
+	h := &handlers{idx: idx, rootDir: rootDir, wake: wake, now: now}
 
 	mcp.AddTool(server, tagCreateTool, h.tagCreate)
 	mcp.AddTool(server, relationCreateTool, h.relationCreate)
 	mcp.AddTool(server, contextCreateTool, h.contextCreate)
 	mcp.AddTool(server, domainCreateTool, h.domainCreate)
 	mcp.AddTool(server, conceptCreateTool, h.conceptCreate)
+
+	mcp.AddTool(server, tagUpdateTool, h.tagUpdate)
+	mcp.AddTool(server, relationUpdateTool, h.relationUpdate)
+	mcp.AddTool(server, contextUpdateTool, h.contextUpdate)
+	mcp.AddTool(server, domainUpdateTool, h.domainUpdate)
+	mcp.AddTool(server, conceptUpdateTool, h.conceptUpdate)
 }
 
 func (h *handlers) timestamp() time.Time {

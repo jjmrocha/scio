@@ -319,6 +319,29 @@ func TestRun(t *testing.T) {
 		assert.NoError(t, <-done)
 	})
 
+	t.Run("updated context is written to its file", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustWriteFile(t, root, "contexts/shop/context.md",
+			"---\nentity: context\nschema: 1\nuri: scio://contexts/shop\nname: Shop\nversion: 3\n---\nThe old text.\n")
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		done := startRun(t.Context(), root, serverTransport)
+		session := mustConnect(t, clientTransport)
+		// when
+		updated := mustCallTool(t, session, "context_update", map[string]any{
+			"uri": "scio://contexts/shop", "description": "The new text.", "expected_version": 3,
+		})
+		// then
+		assert.Contains(t, updated, "\nversion: 4\n")
+		assert.Contains(t, updated, "\nThe new text.\n")
+		assert.Eventually(t, func() bool {
+			content, readErr := os.ReadFile(filepath.Join(root, "contexts", "shop", "context.md"))
+			return readErr == nil && string(content) == updated
+		}, 5*time.Second, 10*time.Millisecond)
+		require.NoError(t, session.Close())
+		assert.NoError(t, <-done)
+	})
+
 	t.Run("serves the collection resources", func(t *testing.T) {
 		// given
 		root := t.TempDir()

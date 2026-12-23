@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -497,6 +498,158 @@ func mustOutboxRows(t testing.TB, path string) []outboxRow {
 		t.Fatalf("reading the outbox: unexpected error: %v", err)
 	}
 	return result
+}
+
+func TestUpdateEntity(t *testing.T) {
+	shop := storage.EntityFile{URI: mustParseURI(t, "scio://contexts/shop"), Name: "Shop", Path: "contexts/shop/context.md"}
+	oldRow := entityRow{
+		uri: "scio://contexts/shop", entityType: "context",
+		name: sql.NullString{String: "Shop", Valid: true}, path: "contexts/shop/context.md",
+	}
+
+	t.Run("replaces the name and queues the new file", func(t *testing.T) {
+		tests := []struct {
+			name            string
+			newName         string
+			pending         string
+			expectedCurrent string
+			expectedName    sql.NullString
+		}{
+			{name: "content from the file", newName: "Online Shop", expectedCurrent: "from the file", expectedName: sql.NullString{String: "Online Shop", Valid: true}},
+			{name: "content from a pending write", newName: "Online Shop", pending: "from the outbox", expectedCurrent: "from the outbox", expectedName: sql.NullString{String: "Online Shop", Valid: true}},
+			{name: "empty name is stored as null", newName: "", expectedCurrent: "from the file"},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				path := filepath.Join(t.TempDir(), "knowledge.db")
+				idx := mustOpen(t, path)
+				t.Cleanup(func() { _ = idx.Close() })
+				mustAddEntities(t, idx, shop)
+				if tc.pending != "" {
+					mustAddPendingWrite(t, path, "scio://contexts/shop", tc.pending)
+				}
+				var received string
+				change := func(current []byte) (string, []byte, error) {
+					received = string(current)
+					return tc.newName, []byte("new content"), nil
+				}
+				// when
+				err := idx.UpdateEntity(t.Context(), shop.URI, readText("from the file"), change)
+				// then
+				assert.NoError(t, err)
+				assert.Equal(t, tc.expectedCurrent, received)
+				expectedRow := oldRow
+				expectedRow.name = tc.expectedName
+				assert.Equal(t, []entityRow{expectedRow}, mustEntityRows(t, path))
+				assert.Equal(t, []outboxRow{{
+					uri: "scio://contexts/shop", path: "contexts/shop/context.md", operation: "write",
+					content: sql.NullString{String: "new content", Valid: true},
+				}}, mustOutboxRows(t, path))
+			})
+		}
+	})
+
+	t.Run("failure records nothing", func(t *testing.T) {
+		errRead := errors.New("read failed")
+		errChange := errors.New("change failed")
+
+		tests := []struct {
+			name     string
+			rawURI   string
+			readFile func() ([]byte, error)
+			change   func([]byte) (string, []byte, error)
+			expected error
+		}{
+			{name: "unknown address", rawURI: "scio://contexts/other", readFile: readText("text"), change: replaceWith("Other", "new"), expected: index.ErrNotFound},
+			{name: "file cannot be read", rawURI: "scio://contexts/shop", readFile: func() ([]byte, error) { return nil, errRead }, change: replaceWith("Other", "new"), expected: errRead},
+			{
+				name: "change fails", rawURI: "scio://contexts/shop", readFile: readText("text"),
+				change:   func([]byte) (string, []byte, error) { return "Other", []byte("new"), errChange },
+				expected: errChange,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				path := filepath.Join(t.TempDir(), "knowledge.db")
+				idx := mustOpen(t, path)
+				t.Cleanup(func() { _ = idx.Close() })
+				mustAddEntities(t, idx, shop)
+				u := mustParseURI(t, tc.rawURI)
+				// when
+				err := idx.UpdateEntity(t.Context(), u, tc.readFile, tc.change)
+				// then
+				assert.ErrorIs(t, err, tc.expected)
+				assert.Equal(t, []entityRow{oldRow}, mustEntityRows(t, path))
+				assert.Empty(t, mustOutboxRows(t, path))
+			})
+		}
+	})
+
+	t.Run("context cancelled during the change records nothing", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddEntities(t, idx, shop)
+		ctx, cancel := context.WithCancel(t.Context())
+		change := func([]byte) (string, []byte, error) {
+			cancel()
+			return "Other", []byte("new"), nil
+		}
+		// when
+		err := idx.UpdateEntity(ctx, shop.URI, readText("text"), change)
+		// then
+		assert.Error(t, err)
+		assert.Equal(t, []entityRow{oldRow}, mustEntityRows(t, path))
+		assert.Empty(t, mustOutboxRows(t, path))
+	})
+
+	t.Run("closed index", func(t *testing.T) {
+		// given
+		idx := mustOpen(t, ":memory:")
+		require.NoError(t, idx.Close())
+		// when
+		err := idx.UpdateEntity(t.Context(), shop.URI, readText("text"), replaceWith("Other", "new"))
+		// then
+		assert.ErrorContains(t, err, "database is closed")
+	})
+
+	t.Run("two updates of the same version from two processes", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		first := mustOpen(t, path)
+		t.Cleanup(func() { _ = first.Close() })
+		second := mustOpen(t, path)
+		t.Cleanup(func() { _ = second.Close() })
+		mustAddEntities(t, first, shop)
+		errConflict := errors.New("version conflict")
+		change := func(current []byte) (string, []byte, error) {
+			if string(current) != "version 1" {
+				return "", nil, errConflict
+			}
+			time.Sleep(20 * time.Millisecond) // gives the other update time to start
+			return "Shop", []byte("version 2"), nil
+		}
+		results := make(chan error, 2)
+		// when
+		for _, idx := range []*index.Index{first, second} {
+			go func() { results <- idx.UpdateEntity(t.Context(), shop.URI, readText("version 1"), change) }()
+		}
+		// then
+		assert.ElementsMatch(t, []error{nil, errConflict}, []error{<-results, <-results})
+	})
+}
+
+func readText(text string) func() ([]byte, error) {
+	return func() ([]byte, error) { return []byte(text), nil }
+}
+
+func replaceWith(name, content string) func([]byte) (string, []byte, error) {
+	return func([]byte) (string, []byte, error) { return name, []byte(content), nil }
 }
 
 func TestEntityPath(t *testing.T) {

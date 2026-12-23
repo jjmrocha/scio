@@ -794,6 +794,11 @@ func TestRegister(t *testing.T) {
 		"context_create":  "Create Context",
 		"domain_create":   "Create Domain",
 		"concept_create":  "Create Concept",
+		"tag_update":      "Update Tag",
+		"relation_update": "Update Relation Type",
+		"context_update":  "Update Context",
+		"domain_update":   "Update Domain",
+		"concept_update":  "Update Concept",
 	}
 	require.Len(t, result.Tools, len(expectedTitles))
 	for _, tool := range result.Tools {
@@ -949,6 +954,7 @@ func mustListJSON(t testing.TB, address, name string) string {
 
 type testServer struct {
 	session   *mcp.ClientSession
+	rootDir   string
 	wakeCount *atomic.Int32
 }
 
@@ -990,8 +996,9 @@ func mustServer(t testing.TB, idx *index.Index) *testServer {
 	t.Helper()
 	wakeCount := &atomic.Int32{}
 	server := mcp.NewServer(&mcp.Implementation{Name: "scio-test", Version: "v0"}, nil)
-	resources.Register(server, idx, t.TempDir())
-	tools.Register(server, idx, func() { wakeCount.Add(1) }, func() time.Time { return fixedNow })
+	rootDir := t.TempDir()
+	resources.Register(server, idx, rootDir)
+	tools.Register(server, idx, rootDir, func() { wakeCount.Add(1) }, func() time.Time { return fixedNow })
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 
 	serverSession, err := server.Connect(t.Context(), serverTransport, nil)
@@ -1007,7 +1014,7 @@ func mustServer(t testing.TB, idx *index.Index) *testServer {
 	}
 	t.Cleanup(func() { _ = session.Close() })
 
-	return &testServer{session: session, wakeCount: wakeCount}
+	return &testServer{session: session, rootDir: rootDir, wakeCount: wakeCount}
 }
 
 func mustCreateTag(t testing.TB, server *testServer, rawURI string) string {

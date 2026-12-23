@@ -90,14 +90,16 @@ func insertEntities(tx *sql.Tx, entities []storage.EntityFile) error {
 	defer func() { _ = stmt.Close() }()
 
 	for _, e := range entities {
-		name := sql.NullString{String: e.Name, Valid: e.Name != ""}
-
-		if _, err := stmt.Exec(e.URI.Raw, e.URI.Entity, name, e.Path); err != nil {
+		if _, err := stmt.Exec(e.URI.Raw, e.URI.Entity, nullableName(e.Name), e.Path); err != nil {
 			return fmt.Errorf("failed to record %s: %w", e.URI, err)
 		}
 	}
 
 	return nil
+}
+
+func nullableName(name string) sql.NullString {
+	return sql.NullString{String: name, Valid: name != ""}
 }
 
 var ErrAlreadyExists = errors.New("entity already exists")
@@ -132,25 +134,95 @@ func (i *Index) CreateEntity(ctx context.Context, u *uri.URI, name string, conte
 		}
 	}
 
-	path := storage.FilePath(u)
-
-	if err = insertEntities(tx, []storage.EntityFile{{URI: u, Name: name, Path: path}}); err != nil {
+	if err = insertEntities(tx, []storage.EntityFile{{URI: u, Name: name, Path: storage.FilePath(u)}}); err != nil {
 		return err
 	}
 
-	_, err = tx.ExecContext(ctx, `
+	if err = queueWrite(ctx, tx, u, content); err != nil {
+		return err
+	}
+
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("failed to save %s: %w", u, err)
+	}
+
+	return nil
+}
+
+var ErrNotFound = errors.New("entity not found")
+
+// UpdateEntity holds the write lock while readFile and change run, so they must not call the index.
+func (i *Index) UpdateEntity(
+	ctx context.Context,
+	u *uri.URI,
+	readFile func() ([]byte, error),
+	change func(current []byte) (name string, content []byte, err error),
+) error {
+	tx, err := i.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to start a transaction: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	exists, err := entityExists(ctx, tx, u.Raw)
+	if err != nil {
+		return err
+	}
+
+	if !exists {
+		return ErrNotFound
+	}
+
+	current, err := currentContent(tx, u, readFile)
+	if err != nil {
+		return err
+	}
+
+	name, content, err := change(current)
+	if err != nil {
+		return err
+	}
+
+	_, err = tx.ExecContext(ctx, "UPDATE entities SET name = ? WHERE uri = ?", nullableName(name), u.Raw)
+	if err != nil {
+		return fmt.Errorf("failed to update %s: %w", u, err)
+	}
+
+	if err = queueWrite(ctx, tx, u, content); err != nil {
+		return err
+	}
+
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("failed to save %s: %w", u, err)
+	}
+
+	return nil
+}
+
+func currentContent(tx *sql.Tx, u *uri.URI, readFile func() ([]byte, error)) ([]byte, error) {
+	pending, found, err := readPendingFile(tx, u.Raw)
+	if err != nil {
+		return nil, err
+	}
+
+	if found && !pending.Delete {
+		return pending.Content, nil
+	}
+
+	return readFile()
+}
+
+func queueWrite(ctx context.Context, tx *sql.Tx, u *uri.URI, content []byte) error {
+	_, err := tx.ExecContext(ctx, `
 INSERT INTO outbox (entity_uri, file_path, operation, file_content) VALUES (?, ?, 'write', ?)
 ON CONFLICT (entity_uri) DO UPDATE SET
     file_path = excluded.file_path,
     operation = excluded.operation,
     file_content = excluded.file_content`,
-		u.Raw, path, content)
+		u.Raw, storage.FilePath(u), content)
 	if err != nil {
 		return fmt.Errorf("failed to queue the file of %s: %w", u, err)
-	}
-
-	if err = tx.Commit(); err != nil {
-		return fmt.Errorf("failed to save %s: %w", u, err)
 	}
 
 	return nil
