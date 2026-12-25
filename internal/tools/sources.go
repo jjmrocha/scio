@@ -11,6 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/jjmrocha/scio/internal/index"
 	"github.com/jjmrocha/scio/internal/model"
 	"github.com/jjmrocha/scio/internal/outputs"
 	"github.com/jjmrocha/scio/internal/uri"
@@ -114,7 +115,7 @@ func (h *handlers) changeSources(
 ) (*mcp.CallToolResult, any, error) {
 	var version int
 
-	_, err := h.saveChange(ctx, u, func(current string) (string, string, error) {
+	_, err := h.saveChange(ctx, u, func(current string, _ index.LoadFunc) (string, string, error) {
 		concept, err := model.ParseConcept(current)
 		if err != nil {
 			return "", "", err

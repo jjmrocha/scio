@@ -3,6 +3,7 @@ package outputs
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/jjmrocha/scio/internal/model"
 	"github.com/jjmrocha/scio/internal/uri"
@@ -14,6 +15,7 @@ const (
 	detailEntityURI  = "entity_uri"
 	detailSourceType = "source_type"
 	detailHref       = "href"
+	detailTagURI     = "tag_uri"
 )
 
 type AppError struct {
@@ -145,6 +147,70 @@ func SourceNotFound(conceptURI string, source model.Source) *AppError {
 			detailEntityURI:  conceptURI,
 		},
 		SuggestedAction: fmt.Sprintf("Read %s and use the exact type and href of one of its sources", conceptURI),
+	}
+}
+
+func TagNotFound(entity *uri.URI, tag string) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("the tag %s does not exist", tag),
+		ErrorCode: ErrTagNotFound,
+		Details: map[string]any{
+			detailTagURI:    tag,
+			detailEntityURI: entity.Raw,
+		},
+		SuggestedAction: "Create the tag first with tag_create, or use an existing tag",
+		Recoverable:     true,
+	}
+}
+
+func TagTypeMismatch(entity *uri.URI, tag string, allowed []string) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("the tag %s cannot be used on a %s", tag, entity.Entity),
+		ErrorCode: ErrTypeMismatch,
+		Details: map[string]any{
+			detailTagURI:     tag,
+			"expected_types": allowed,
+			"actual_type":    entity.Entity,
+			detailEntityURI:  entity.Raw,
+		},
+		SuggestedAction: fmt.Sprintf("Use another tag. This one allows only: %s", strings.Join(allowed, ", ")),
+	}
+}
+
+func ScopeViolation(entity *uri.URI, tag string) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("%s belongs to another context than %s", tag, entity.Raw),
+		ErrorCode: ErrScopeViolation,
+		Details: map[string]any{
+			"tag_or_relation_uri": tag,
+			detailEntityURI:       entity.Raw,
+		},
+		SuggestedAction: "Use a global one, or one from the same context",
+	}
+}
+
+func DuplicateTag(entity *uri.URI, tag string) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("%s already has the tag %s", entity.Raw, tag),
+		ErrorCode: ErrDuplicateTag,
+		Details: map[string]any{
+			detailTagURI:    tag,
+			detailEntityURI: entity.Raw,
+		},
+		SuggestedAction: "Nothing to do: the entity already has the tag",
+	}
+}
+
+func TagNotOnEntity(entity *uri.URI, tag string) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("%s does not have the tag %q", entity.Raw, tag),
+		ErrorCode: ErrNotFound,
+		Details: map[string]any{
+			detailEntityType: "tag",
+			detailURI:        tag,
+			detailEntityURI:  entity.Raw,
+		},
+		SuggestedAction: fmt.Sprintf("Read %s and use one of its tags", entity.Raw),
 	}
 }
 

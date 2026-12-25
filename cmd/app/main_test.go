@@ -365,6 +365,28 @@ func TestRun(t *testing.T) {
 		assert.NoError(t, <-done)
 	})
 
+	t.Run("added tag is written to the context file", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		done := startRun(t.Context(), root, serverTransport)
+		session := mustConnect(t, clientTransport)
+		mustCallTool(t, session, "context_create", entityArguments("scio://contexts/shop", "Shop"))
+		mustCallTool(t, session, "tag_create", map[string]any{
+			"uri": "scio://tags/critical", "description": "Critical things.", "allowed-entities": []string{"context"},
+		})
+		// when
+		result := mustCallTool(t, session, "context_add_tag", map[string]any{"uri": "scio://contexts/shop", "tag": "scio://tags/critical"})
+		// then
+		assert.JSONEq(t, `{"uri":"scio://contexts/shop","version":2,"action":"tag added"}`, result)
+		assert.Eventually(t, func() bool {
+			content, readErr := os.ReadFile(filepath.Join(root, "contexts", "shop", "context.md"))
+			return readErr == nil && strings.Contains(string(content), "\ntags:\n    - scio://tags/critical\n")
+		}, 5*time.Second, 10*time.Millisecond)
+		require.NoError(t, session.Close())
+		assert.NoError(t, <-done)
+	})
+
 	t.Run("serves the collection resources", func(t *testing.T) {
 		// given
 		root := t.TempDir()

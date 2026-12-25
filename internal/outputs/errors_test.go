@@ -135,6 +135,55 @@ func TestConstructors(t *testing.T) {
 			},
 		},
 		{
+			name: "unknown tag",
+			build: func(t testing.TB) *outputs.AppError {
+				return outputs.TagNotFound(mustParseURI(t, "scio://contexts/shop"), "scio://tags/critical")
+			},
+			expectedCode:        outputs.ErrTagNotFound,
+			expectedDetails:     map[string]any{"tag_uri": "scio://tags/critical", "entity_uri": "scio://contexts/shop"},
+			expectedRecoverable: true,
+		},
+		{
+			name: "tag that does not allow the entity type",
+			build: func(t testing.TB) *outputs.AppError {
+				return outputs.TagTypeMismatch(mustParseURI(t, "scio://contexts/shop"), "scio://tags/critical", []string{"domain", "concept"})
+			},
+			expectedCode: outputs.ErrTypeMismatch,
+			expectedDetails: map[string]any{
+				"tag_uri":        "scio://tags/critical",
+				"expected_types": []string{"domain", "concept"},
+				"actual_type":    "context",
+				"entity_uri":     "scio://contexts/shop",
+			},
+		},
+		{
+			name: "tag of another context",
+			build: func(t testing.TB) *outputs.AppError {
+				return outputs.ScopeViolation(mustParseURI(t, "scio://contexts/shop"), "scio://contexts/bank/tags/critical")
+			},
+			expectedCode: outputs.ErrScopeViolation,
+			expectedDetails: map[string]any{
+				"tag_or_relation_uri": "scio://contexts/bank/tags/critical",
+				"entity_uri":          "scio://contexts/shop",
+			},
+		},
+		{
+			name: "tag already on the entity",
+			build: func(t testing.TB) *outputs.AppError {
+				return outputs.DuplicateTag(mustParseURI(t, "scio://contexts/shop"), "scio://tags/critical")
+			},
+			expectedCode:    outputs.ErrDuplicateTag,
+			expectedDetails: map[string]any{"tag_uri": "scio://tags/critical", "entity_uri": "scio://contexts/shop"},
+		},
+		{
+			name: "tag not on the entity",
+			build: func(t testing.TB) *outputs.AppError {
+				return outputs.TagNotOnEntity(mustParseURI(t, "scio://contexts/shop"), "scio://tags/critical")
+			},
+			expectedCode:    outputs.ErrNotFound,
+			expectedDetails: map[string]any{"entity_type": "tag", "uri": "scio://tags/critical", "entity_uri": "scio://contexts/shop"},
+		},
+		{
 			name: "missing context of a domain",
 			build: func(t testing.TB) *outputs.AppError {
 				return outputs.ParentNotFound(mustParseURI(t, "scio://contexts/shop/domains/pricing"))

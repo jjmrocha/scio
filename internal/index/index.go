@@ -151,12 +151,16 @@ func (i *Index) CreateEntity(ctx context.Context, u *uri.URI, name string, conte
 
 var ErrNotFound = errors.New("entity not found")
 
+// LoadFunc returns the current content of an entity, or ErrNotFound.
+type LoadFunc func(u *uri.URI) ([]byte, error)
+
 // UpdateEntity holds the write lock while readFile and change run, so they must not call the index.
+// change can read other entities with load, which works only while change runs.
 func (i *Index) UpdateEntity(
 	ctx context.Context,
 	u *uri.URI,
-	readFile func() ([]byte, error),
-	change func(current []byte) (name string, content []byte, err error),
+	readFile func(u *uri.URI) ([]byte, error),
+	change func(current []byte, load LoadFunc) (name string, content []byte, err error),
 ) error {
 	tx, err := i.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -165,21 +169,16 @@ func (i *Index) UpdateEntity(
 
 	defer func() { _ = tx.Rollback() }()
 
-	exists, err := entityExists(ctx, tx, u.Raw)
+	load := func(u *uri.URI) ([]byte, error) {
+		return currentContent(ctx, tx, u, readFile)
+	}
+
+	current, err := load(u)
 	if err != nil {
 		return err
 	}
 
-	if !exists {
-		return ErrNotFound
-	}
-
-	current, err := currentContent(tx, u, readFile)
-	if err != nil {
-		return err
-	}
-
-	name, content, err := change(current)
+	name, content, err := change(current, load)
 	if err != nil {
 		return err
 	}
@@ -200,7 +199,16 @@ func (i *Index) UpdateEntity(
 	return nil
 }
 
-func currentContent(tx *sql.Tx, u *uri.URI, readFile func() ([]byte, error)) ([]byte, error) {
+func currentContent(ctx context.Context, tx *sql.Tx, u *uri.URI, readFile func(u *uri.URI) ([]byte, error)) ([]byte, error) {
+	exists, err := entityExists(ctx, tx, u.Raw)
+	if err != nil {
+		return nil, err
+	}
+
+	if !exists {
+		return nil, ErrNotFound
+	}
+
 	pending, found, err := readPendingFile(tx, u.Raw)
 	if err != nil {
 		return nil, err
@@ -210,7 +218,7 @@ func currentContent(tx *sql.Tx, u *uri.URI, readFile func() ([]byte, error)) ([]
 		return pending.Content, nil
 	}
 
-	return readFile()
+	return readFile(u)
 }
 
 func queueWrite(ctx context.Context, tx *sql.Tx, u *uri.URI, content []byte) error {

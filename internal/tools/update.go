@@ -309,7 +309,9 @@ func (h *handlers) updateEntity(
 	u *uri.URI,
 	change func(current string) (name, content string, err error),
 ) (*mcp.CallToolResult, any, error) {
-	updated, err := h.saveChange(ctx, u, change)
+	updated, err := h.saveChange(ctx, u, func(current string, _ index.LoadFunc) (string, string, error) {
+		return change(current)
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -320,19 +322,16 @@ func (h *handlers) updateEntity(
 func (h *handlers) saveChange(
 	ctx context.Context,
 	u *uri.URI,
-	change func(current string) (name, content string, err error),
+	change func(current string, load index.LoadFunc) (name, content string, err error),
 ) (string, error) {
 	var updated string
 
-	err := h.idx.UpdateEntity(ctx, u,
-		func() ([]byte, error) { return h.readFile(u) },
-		func(current []byte) (string, []byte, error) {
-			name, content, err := change(string(current))
-			updated = content
+	err := h.idx.UpdateEntity(ctx, u, h.readFile, func(current []byte, load index.LoadFunc) (string, []byte, error) {
+		name, content, err := change(string(current), load)
+		updated = content
 
-			return name, []byte(content), err
-		},
-	)
+		return name, []byte(content), err
+	})
 	if errors.Is(err, index.ErrNotFound) {
 		return "", outputs.NotFound(u.Entity, u.Raw)
 	}

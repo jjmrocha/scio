@@ -531,7 +531,7 @@ func TestUpdateEntity(t *testing.T) {
 					mustAddPendingWrite(t, path, "scio://contexts/shop", tc.pending)
 				}
 				var received string
-				change := func(current []byte) (string, []byte, error) {
+				change := func(current []byte, _ index.LoadFunc) (string, []byte, error) {
 					received = string(current)
 					return tc.newName, []byte("new content"), nil
 				}
@@ -558,15 +558,15 @@ func TestUpdateEntity(t *testing.T) {
 		tests := []struct {
 			name     string
 			rawURI   string
-			readFile func() ([]byte, error)
-			change   func([]byte) (string, []byte, error)
+			readFile func(*uri.URI) ([]byte, error)
+			change   func([]byte, index.LoadFunc) (string, []byte, error)
 			expected error
 		}{
 			{name: "unknown address", rawURI: "scio://contexts/other", readFile: readText("text"), change: replaceWith("Other", "new"), expected: index.ErrNotFound},
-			{name: "file cannot be read", rawURI: "scio://contexts/shop", readFile: func() ([]byte, error) { return nil, errRead }, change: replaceWith("Other", "new"), expected: errRead},
+			{name: "file cannot be read", rawURI: "scio://contexts/shop", readFile: func(*uri.URI) ([]byte, error) { return nil, errRead }, change: replaceWith("Other", "new"), expected: errRead},
 			{
 				name: "change fails", rawURI: "scio://contexts/shop", readFile: readText("text"),
-				change:   func([]byte) (string, []byte, error) { return "Other", []byte("new"), errChange },
+				change:   func([]byte, index.LoadFunc) (string, []byte, error) { return "Other", []byte("new"), errChange },
 				expected: errChange,
 			},
 		}
@@ -596,7 +596,7 @@ func TestUpdateEntity(t *testing.T) {
 		t.Cleanup(func() { _ = idx.Close() })
 		mustAddEntities(t, idx, shop)
 		ctx, cancel := context.WithCancel(t.Context())
-		change := func([]byte) (string, []byte, error) {
+		change := func([]byte, index.LoadFunc) (string, []byte, error) {
 			cancel()
 			return "Other", []byte("new"), nil
 		}
@@ -606,6 +606,47 @@ func TestUpdateEntity(t *testing.T) {
 		assert.Error(t, err)
 		assert.Equal(t, []entityRow{oldRow}, mustEntityRows(t, path))
 		assert.Empty(t, mustOutboxRows(t, path))
+	})
+
+	t.Run("change loads another entity", func(t *testing.T) {
+		tests := []struct {
+			name            string
+			loadURI         string
+			pending         string
+			expectedContent string
+			expectedErr     error
+		}{
+			{name: "from its file", loadURI: "scio://tags/critical", expectedContent: "file of scio://tags/critical"},
+			{name: "from its pending write", loadURI: "scio://tags/critical", pending: "pending tag", expectedContent: "pending tag"},
+			{name: "unknown address", loadURI: "scio://tags/other", expectedErr: index.ErrNotFound},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				path := filepath.Join(t.TempDir(), "knowledge.db")
+				idx := mustOpen(t, path)
+				t.Cleanup(func() { _ = idx.Close() })
+				mustAddEntities(t, idx, shop, storage.EntityFile{URI: mustParseURI(t, "scio://tags/critical"), Path: "tags/critical.md"})
+				if tc.pending != "" {
+					mustAddPendingWrite(t, path, "scio://tags/critical", tc.pending)
+				}
+				loadURI := mustParseURI(t, tc.loadURI)
+				var loaded []byte
+				var loadErr error
+				change := func(_ []byte, load index.LoadFunc) (string, []byte, error) {
+					loaded, loadErr = load(loadURI)
+					return "Shop", []byte("new content"), nil
+				}
+				readFile := func(u *uri.URI) ([]byte, error) { return []byte("file of " + u.Raw), nil }
+				// when
+				err := idx.UpdateEntity(t.Context(), shop.URI, readFile, change)
+				// then
+				assert.NoError(t, err)
+				assert.ErrorIs(t, loadErr, tc.expectedErr)
+				assert.Equal(t, tc.expectedContent, string(loaded))
+			})
+		}
 	})
 
 	t.Run("closed index", func(t *testing.T) {
@@ -627,7 +668,7 @@ func TestUpdateEntity(t *testing.T) {
 		t.Cleanup(func() { _ = second.Close() })
 		mustAddEntities(t, first, shop)
 		errConflict := errors.New("version conflict")
-		change := func(current []byte) (string, []byte, error) {
+		change := func(current []byte, _ index.LoadFunc) (string, []byte, error) {
 			if string(current) != "version 1" {
 				return "", nil, errConflict
 			}
@@ -644,12 +685,12 @@ func TestUpdateEntity(t *testing.T) {
 	})
 }
 
-func readText(text string) func() ([]byte, error) {
-	return func() ([]byte, error) { return []byte(text), nil }
+func readText(text string) func(*uri.URI) ([]byte, error) {
+	return func(*uri.URI) ([]byte, error) { return []byte(text), nil }
 }
 
-func replaceWith(name, content string) func([]byte) (string, []byte, error) {
-	return func([]byte) (string, []byte, error) { return name, []byte(content), nil }
+func replaceWith(name, content string) func([]byte, index.LoadFunc) (string, []byte, error) {
+	return func([]byte, index.LoadFunc) (string, []byte, error) { return name, []byte(content), nil }
 }
 
 func TestEntityPath(t *testing.T) {

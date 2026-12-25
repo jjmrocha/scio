@@ -802,8 +802,20 @@ func TestRegister(t *testing.T) {
 
 		"concept_add_source":    "Add Source",
 		"concept_remove_source": "Remove Source",
+
+		"context_add_tag":    "Add Tag to Context",
+		"context_remove_tag": "Remove Tag from Context",
+		"domain_add_tag":     "Add Tag to Domain",
+		"domain_remove_tag":  "Remove Tag from Domain",
+		"concept_add_tag":    "Add Tag to Concept",
+		"concept_remove_tag": "Remove Tag from Concept",
 	}
-	destructive := map[string]bool{"concept_remove_source": true}
+	destructive := map[string]bool{
+		"concept_remove_source": true,
+		"context_remove_tag":    true,
+		"domain_remove_tag":     true,
+		"concept_remove_tag":    true,
+	}
 	require.Len(t, result.Tools, len(expectedTitles))
 	for _, tool := range result.Tools {
 		assert.Equal(t, expectedTitles[tool.Name], tool.Title, tool.Name)

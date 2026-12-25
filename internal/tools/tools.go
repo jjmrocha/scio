@@ -38,6 +38,13 @@ func Register(server *mcp.Server, idx *index.Index, rootDir string, wake func(),
 
 	mcp.AddTool(server, conceptAddSourceTool, h.conceptAddSource)
 	mcp.AddTool(server, conceptRemoveSourceTool, h.conceptRemoveSource)
+
+	mcp.AddTool(server, contextAddTagTool, h.contextAddTag)
+	mcp.AddTool(server, contextRemoveTagTool, h.contextRemoveTag)
+	mcp.AddTool(server, domainAddTagTool, h.domainAddTag)
+	mcp.AddTool(server, domainRemoveTagTool, h.domainRemoveTag)
+	mcp.AddTool(server, conceptAddTagTool, h.conceptAddTag)
+	mcp.AddTool(server, conceptRemoveTagTool, h.conceptRemoveTag)
 }
 
 func (h *handlers) timestamp() time.Time {
