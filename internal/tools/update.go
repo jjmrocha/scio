@@ -60,7 +60,7 @@ func (h *handlers) tagUpdate(ctx context.Context, _ *mcp.CallToolRequest, in tag
 			return "", "", err
 		}
 
-		if err = checkRevision(u, tag.Schema, tag.Version, in.ExpectedVersion); err != nil {
+		if err = checkRevision(u, tag.Schema, tag.Version, &in.ExpectedVersion); err != nil {
 			return "", "", err
 		}
 
@@ -138,7 +138,7 @@ func (h *handlers) relationUpdate(ctx context.Context, _ *mcp.CallToolRequest, i
 			return "", "", err
 		}
 
-		if err = checkRevision(u, relation.Schema, relation.Version, in.ExpectedVersion); err != nil {
+		if err = checkRevision(u, relation.Schema, relation.Version, &in.ExpectedVersion); err != nil {
 			return "", "", err
 		}
 
@@ -225,7 +225,7 @@ func (h *handlers) contextUpdate(ctx context.Context, _ *mcp.CallToolRequest, in
 			return "", "", err
 		}
 
-		if err = checkRevision(u, knowledge.Schema, knowledge.Version, in.ExpectedVersion); err != nil {
+		if err = checkRevision(u, knowledge.Schema, knowledge.Version, &in.ExpectedVersion); err != nil {
 			return "", "", err
 		}
 
@@ -257,7 +257,7 @@ func (h *handlers) domainUpdate(ctx context.Context, _ *mcp.CallToolRequest, in 
 			return "", "", err
 		}
 
-		if err = checkRevision(u, domain.Schema, domain.Version, in.ExpectedVersion); err != nil {
+		if err = checkRevision(u, domain.Schema, domain.Version, &in.ExpectedVersion); err != nil {
 			return "", "", err
 		}
 
@@ -289,7 +289,7 @@ func (h *handlers) conceptUpdate(ctx context.Context, _ *mcp.CallToolRequest, in
 			return "", "", err
 		}
 
-		if err = checkRevision(u, concept.Schema, concept.Version, in.ExpectedVersion); err != nil {
+		if err = checkRevision(u, concept.Schema, concept.Version, &in.ExpectedVersion); err != nil {
 			return "", "", err
 		}
 
@@ -309,6 +309,19 @@ func (h *handlers) updateEntity(
 	u *uri.URI,
 	change func(current string) (name, content string, err error),
 ) (*mcp.CallToolResult, any, error) {
+	updated, err := h.saveChange(ctx, u, change)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return textResult(updated), nil, nil
+}
+
+func (h *handlers) saveChange(
+	ctx context.Context,
+	u *uri.URI,
+	change func(current string) (name, content string, err error),
+) (string, error) {
 	var updated string
 
 	err := h.idx.UpdateEntity(ctx, u,
@@ -321,16 +334,16 @@ func (h *handlers) updateEntity(
 		},
 	)
 	if errors.Is(err, index.ErrNotFound) {
-		return nil, nil, outputs.NotFound(u.Entity, u.Raw)
+		return "", outputs.NotFound(u.Entity, u.Raw)
 	}
 
 	if err != nil {
-		return nil, nil, err
+		return "", err
 	}
 
 	h.wake()
 
-	return textResult(updated), nil, nil
+	return updated, nil
 }
 
 func (h *handlers) readFile(u *uri.URI) ([]byte, error) {
@@ -381,13 +394,13 @@ func optionalEntityTypes(field string, values []string) ([]string, error) {
 	return allowedEntities(field, values)
 }
 
-func checkRevision(u *uri.URI, schema, version, expectedVersion int) error {
+func checkRevision(u *uri.URI, schema, version int, expectedVersion *int) error {
 	if schema != schemaVersion {
 		return outputs.SchemaUnsupported(schema, schemaVersion)
 	}
 
-	if version != expectedVersion {
-		return outputs.VersionConflict(u.Raw, expectedVersion, version)
+	if expectedVersion != nil && version != *expectedVersion {
+		return outputs.VersionConflict(u.Raw, *expectedVersion, version)
 	}
 
 	return nil

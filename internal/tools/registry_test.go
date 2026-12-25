@@ -799,12 +799,16 @@ func TestRegister(t *testing.T) {
 		"context_update":  "Update Context",
 		"domain_update":   "Update Domain",
 		"concept_update":  "Update Concept",
+
+		"concept_add_source":    "Add Source",
+		"concept_remove_source": "Remove Source",
 	}
+	destructive := map[string]bool{"concept_remove_source": true}
 	require.Len(t, result.Tools, len(expectedTitles))
 	for _, tool := range result.Tools {
 		assert.Equal(t, expectedTitles[tool.Name], tool.Title, tool.Name)
 		require.NotNil(t, tool.Annotations, tool.Name)
-		assert.Equal(t, new(false), tool.Annotations.DestructiveHint, tool.Name)
+		assert.Equal(t, new(destructive[tool.Name]), tool.Annotations.DestructiveHint, tool.Name)
 		assert.Equal(t, new(false), tool.Annotations.OpenWorldHint, tool.Name)
 	}
 }

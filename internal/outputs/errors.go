@@ -4,10 +4,17 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/jjmrocha/scio/internal/model"
 	"github.com/jjmrocha/scio/internal/uri"
 )
 
-const detailURI = "uri"
+const (
+	detailURI        = "uri"
+	detailEntityType = "entity_type"
+	detailEntityURI  = "entity_uri"
+	detailSourceType = "source_type"
+	detailHref       = "href"
+)
 
 type AppError struct {
 	Message         string         `json:"error"`
@@ -56,8 +63,8 @@ func AlreadyExists(entityType, uri string) *AppError {
 		Message:   fmt.Sprintf("the %s %s already exists", entityType, uri),
 		ErrorCode: ErrAlreadyExists,
 		Details: map[string]any{
-			"entity_type": entityType,
-			detailURI:     uri,
+			detailEntityType: entityType,
+			detailURI:        uri,
 		},
 		SuggestedAction: fmt.Sprintf("Read %s to use the existing %s, or choose another address", uri, entityType),
 	}
@@ -68,8 +75,8 @@ func NotFound(entityType, uri string) *AppError {
 		Message:   fmt.Sprintf("the %s %s does not exist", entityType, uri),
 		ErrorCode: ErrNotFound,
 		Details: map[string]any{
-			"entity_type": entityType,
-			detailURI:     uri,
+			detailEntityType: entityType,
+			detailURI:        uri,
 		},
 		SuggestedAction: fmt.Sprintf("Check the address, or create the %s first", entityType),
 	}
@@ -82,7 +89,7 @@ func VersionConflict(uri string, expected, current int) *AppError {
 		Details: map[string]any{
 			"expected_version": expected,
 			"current_version":  current,
-			"entity_uri":       uri,
+			detailEntityURI:    uri,
 		},
 		SuggestedAction: fmt.Sprintf("Read %s again, merge your changes, then retry with its current version", uri),
 		Recoverable:     true,
@@ -98,6 +105,46 @@ func SchemaUnsupported(schema, supported int) *AppError {
 			"supported_versions": []int{supported},
 		},
 		SuggestedAction: fmt.Sprintf("Ask the user to convert the file to schema %d", supported),
+	}
+}
+
+func InvalidSourceFormat(source model.Source, expectedFormat string) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("%q is not a valid %s source", source.Href, source.Type),
+		ErrorCode: ErrInvalidSourceFormat,
+		Details: map[string]any{
+			detailSourceType:  source.Type,
+			detailHref:        source.Href,
+			"expected_format": expectedFormat,
+		},
+		SuggestedAction: "Use " + expectedFormat,
+	}
+}
+
+func DuplicateSource(conceptURI string, source model.Source) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("%s already has the %s source %q", conceptURI, source.Type, source.Href),
+		ErrorCode: ErrDuplicateSource,
+		Details: map[string]any{
+			detailSourceType: source.Type,
+			detailHref:       source.Href,
+			detailEntityURI:  conceptURI,
+		},
+		SuggestedAction: "Nothing to do: the source is already on the concept",
+	}
+}
+
+func SourceNotFound(conceptURI string, source model.Source) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("%s does not have the %s source %q", conceptURI, source.Type, source.Href),
+		ErrorCode: ErrNotFound,
+		Details: map[string]any{
+			detailEntityType: "source",
+			detailSourceType: source.Type,
+			detailHref:       source.Href,
+			detailEntityURI:  conceptURI,
+		},
+		SuggestedAction: fmt.Sprintf("Read %s and use the exact type and href of one of its sources", conceptURI),
 	}
 }
 

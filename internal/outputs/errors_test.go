@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
+	"github.com/jjmrocha/scio/internal/model"
 	"github.com/jjmrocha/scio/internal/outputs"
 	"github.com/jjmrocha/scio/internal/uri"
 )
@@ -98,6 +99,39 @@ func TestConstructors(t *testing.T) {
 			expectedDetails: map[string]any{
 				"schema":             2,
 				"supported_versions": []int{1},
+			},
+		},
+		{
+			name: "source with a bad format",
+			build: func(testing.TB) *outputs.AppError {
+				return outputs.InvalidSourceFormat(model.Source{Type: "url", Href: "example.com"}, "a full address")
+			},
+			expectedCode:    outputs.ErrInvalidSourceFormat,
+			expectedDetails: map[string]any{"source_type": "url", "href": "example.com", "expected_format": "a full address"},
+		},
+		{
+			name: "source already on the concept",
+			build: func(testing.TB) *outputs.AppError {
+				return outputs.DuplicateSource("scio://contexts/shop/domains/pricing/concepts/discount", model.Source{Type: "file", Href: "docs/a.md"})
+			},
+			expectedCode: outputs.ErrDuplicateSource,
+			expectedDetails: map[string]any{
+				"source_type": "file",
+				"href":        "docs/a.md",
+				"entity_uri":  "scio://contexts/shop/domains/pricing/concepts/discount",
+			},
+		},
+		{
+			name: "source not on the concept",
+			build: func(testing.TB) *outputs.AppError {
+				return outputs.SourceNotFound("scio://contexts/shop/domains/pricing/concepts/discount", model.Source{Type: "file", Href: "docs/a.md"})
+			},
+			expectedCode: outputs.ErrNotFound,
+			expectedDetails: map[string]any{
+				"entity_type": "source",
+				"source_type": "file",
+				"href":        "docs/a.md",
+				"entity_uri":  "scio://contexts/shop/domains/pricing/concepts/discount",
 			},
 		},
 		{

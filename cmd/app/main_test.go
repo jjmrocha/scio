@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -337,6 +338,28 @@ func TestRun(t *testing.T) {
 		assert.Eventually(t, func() bool {
 			content, readErr := os.ReadFile(filepath.Join(root, "contexts", "shop", "context.md"))
 			return readErr == nil && string(content) == updated
+		}, 5*time.Second, 10*time.Millisecond)
+		require.NoError(t, session.Close())
+		assert.NoError(t, <-done)
+	})
+
+	t.Run("added source is written to the concept file", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustWriteFile(t, root, "contexts/shop/domains/pricing/discount.md",
+			"---\nentity: concept\nschema: 1\nuri: scio://contexts/shop/domains/pricing/concepts/discount\nname: Discount\nversion: 3\n---\nThe text.\n")
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		done := startRun(t.Context(), root, serverTransport)
+		session := mustConnect(t, clientTransport)
+		// when
+		result := mustCallTool(t, session, "concept_add_source", map[string]any{
+			"uri": "scio://contexts/shop/domains/pricing/concepts/discount", "type": "file", "href": "src/pricing/discount.go",
+		})
+		// then
+		assert.JSONEq(t, `{"uri":"scio://contexts/shop/domains/pricing/concepts/discount","version":4,"action":"source added"}`, result)
+		assert.Eventually(t, func() bool {
+			content, readErr := os.ReadFile(filepath.Join(root, "contexts", "shop", "domains", "pricing", "discount.md"))
+			return readErr == nil && strings.Contains(string(content), "\nsources:\n    - type: file\n      href: src/pricing/discount.go\n")
 		}, 5*time.Second, 10*time.Millisecond)
 		require.NoError(t, session.Close())
 		assert.NoError(t, <-done)
