@@ -176,19 +176,19 @@ func (h *handlers) changeTags(
 ) (*mcp.CallToolResult, any, error) {
 	var version int
 
-	_, err := h.saveChange(ctx, u, func(current string, load index.LoadFunc) (string, string, error) {
+	_, err := h.saveChange(ctx, u, func(current string, load index.LoadFunc) (index.EntityUpdate, error) {
 		entity, err := parseTagged(u.Entity, current)
 		if err != nil {
-			return "", "", err
+			return index.EntityUpdate{}, err
 		}
 
 		if err = checkRevision(u, entity.schema, *entity.version, expectedVersion); err != nil {
-			return "", "", err
+			return index.EntityUpdate{}, err
 		}
 
 		*entity.tags, err = change(*entity.tags, load)
 		if err != nil {
-			return "", "", err
+			return index.EntityUpdate{}, err
 		}
 
 		*entity.version++
@@ -197,7 +197,7 @@ func (h *handlers) changeTags(
 
 		content, err := entity.encode()
 
-		return entity.name, content, err
+		return index.EntityUpdate{Name: entity.name, Tags: *entity.tags, Content: []byte(content)}, err
 	})
 	if err != nil {
 		return nil, nil, err

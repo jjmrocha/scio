@@ -49,6 +49,22 @@ func TestScanEntities(t *testing.T) {
 		assert.ElementsMatch(t, expected, result)
 	})
 
+	t.Run("reads the tags of an entity", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustWriteFile(t, root, "contexts/shop/context.md",
+			"---\nentity: context\nuri: scio://contexts/shop\nname: Shop\ntags:\n    - scio://tags/critical\n    - scio://tags/rule\n---\n")
+		// when
+		result, err := storage.ScanEntities(root)
+		// then
+		assert.NoError(t, err)
+		expected := []storage.EntityFile{{
+			URI: mustParseURI(t, "scio://contexts/shop"), Name: "Shop",
+			Tags: []string{"scio://tags/critical", "scio://tags/rule"}, Path: "contexts/shop/context.md",
+		}}
+		assert.Equal(t, expected, result)
+	})
+
 	t.Run("ignores files that are not entity files", func(t *testing.T) {
 		// given
 		root := t.TempDir()
@@ -98,6 +114,12 @@ func TestScanEntities(t *testing.T) {
 				name:           "invalid YAML",
 				path:           "tags/critical.md",
 				content:        "---\nentity: [\n---\n",
+				expectedReason: "invalid YAML header",
+			},
+			{
+				name:           "tags is not a list",
+				path:           "contexts/shop/context.md",
+				content:        "---\nentity: context\nuri: scio://contexts/shop\nname: Shop\ntags: critical\n---\n",
 				expectedReason: "invalid YAML header",
 			},
 			{

@@ -100,6 +100,140 @@ func TestFindByName(t *testing.T) {
 	})
 }
 
+func TestFindByTag(t *testing.T) {
+	const critical, rule, open, local = "scio://tags/critical", "scio://tags/rule", "scio://tags/open", "scio://contexts/shop/tags/local"
+	files := []storage.EntityFile{
+		{URI: mustParseURI(t, critical)},
+		{URI: mustParseURI(t, rule)},
+		{URI: mustParseURI(t, open)},
+		{URI: mustParseURI(t, local)},
+		{URI: mustParseURI(t, "scio://contexts/shop-2"), Name: "Second Store", Tags: []string{critical}},
+		{URI: mustParseURI(t, "scio://contexts/shop"), Name: "Shop", Tags: []string{rule, critical, "scio://tags/unknown"}},
+		{URI: mustParseURI(t, "scio://contexts/shop/domains/rules"), Name: "Rules", Tags: []string{rule}},
+		{URI: mustParseURI(t, "scio://contexts/shop/domains/rules/concepts/discount"), Name: "Discount", Tags: []string{local, "scio://tags/CRITICAL"}},
+		{URI: mustParseURI(t, "scio://contexts/shop/domains/tools"), Name: "Tools"},
+	}
+	found := func(entity, address, name string, matched ...string) index.TaggedEntity {
+		return index.TaggedEntity{Entity: entity, URI: address, Name: name, MatchedTags: matched}
+	}
+	shop := func(matched ...string) index.TaggedEntity {
+		return found("context", "scio://contexts/shop", "Shop", matched...)
+	}
+	shop2 := found("context", "scio://contexts/shop-2", "Second Store", critical)
+	rules := found("domain", "scio://contexts/shop/domains/rules", "Rules", rule)
+	discount := func(matched ...string) index.TaggedEntity {
+		return found("concept", "scio://contexts/shop/domains/rules/concepts/discount", "Discount", matched...)
+	}
+
+	t.Run("returns the entities by address", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			tags     []string
+			matchAll bool
+			scope    string
+			expected []index.TaggedEntity
+		}{
+			{name: "one tag", tags: []string{critical}, expected: []index.TaggedEntity{shop(critical), shop2, discount(critical)}},
+			{name: "any tag, matched tags in the searched order", tags: []string{critical, rule}, expected: []index.TaggedEntity{shop(critical, rule), shop2, rules, discount(critical)}},
+			{name: "every tag", tags: []string{rule, critical}, matchAll: true, expected: []index.TaggedEntity{shop(rule, critical)}},
+			{name: "every tag, one repeated", tags: []string{critical, critical}, matchAll: true, expected: []index.TaggedEntity{shop(critical), shop2, discount(critical)}},
+			{name: "every tag, no entity has them all", tags: []string{rule, local}, matchAll: true, expected: []index.TaggedEntity{}},
+			{name: "tag of a context", tags: []string{local}, expected: []index.TaggedEntity{discount(local)}},
+			{name: "context without the one that starts with the same slug", tags: []string{critical}, scope: "scio://contexts/shop", expected: []index.TaggedEntity{shop(critical), discount(critical)}},
+			{name: "domain finds itself and its concepts", tags: []string{critical, rule}, scope: "scio://contexts/shop/domains/rules", expected: []index.TaggedEntity{rules, discount(critical)}},
+			{name: "unused tag", tags: []string{open}, expected: []index.TaggedEntity{}},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				idx := mustTaggedIndex(t, files)
+				tags := mustParseURIs(t, tc.tags)
+				var scope *uri.URI
+				if tc.scope != "" {
+					scope = mustParseURI(t, tc.scope)
+				}
+				// when
+				result, err := idx.FindByTag(t.Context(), tags, tc.matchAll, scope)
+				// then
+				assert.NoError(t, err)
+				assert.Equal(t, tc.expected, result)
+			})
+		}
+	})
+
+	t.Run("finds an entity whose tag was created later", func(t *testing.T) {
+		// given
+		idx := mustTaggedIndex(t, files)
+		unknown := mustParseURI(t, "scio://tags/unknown")
+		require.NoError(t, idx.CreateEntity(t.Context(), unknown, "", []byte("Now known.\n")))
+		// when
+		result, err := idx.FindByTag(t.Context(), []*uri.URI{unknown}, false, nil)
+		// then
+		assert.NoError(t, err)
+		assert.Equal(t, []index.TaggedEntity{shop("scio://tags/unknown")}, result)
+	})
+
+	t.Run("names the missing address", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			tags     []string
+			scope    string
+			expected string
+		}{
+			{name: "tag that only a file names", tags: []string{critical, "scio://tags/unknown"}, scope: "scio://contexts/shop", expected: "scio://tags/unknown"},
+			{name: "scope", tags: []string{critical}, scope: "scio://contexts/sho", expected: "scio://contexts/sho"},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				idx := mustTaggedIndex(t, files)
+				tags := mustParseURIs(t, tc.tags)
+				scope := mustParseURI(t, tc.scope)
+				// when
+				result, err := idx.FindByTag(t.Context(), tags, false, scope)
+				// then
+				assert.ErrorIs(t, err, index.ErrNotFound)
+				var missing *index.MissingError
+				require.ErrorAs(t, err, &missing)
+				assert.Equal(t, tc.expected, missing.URI.Raw)
+				assert.Nil(t, result)
+			})
+		}
+	})
+
+	t.Run("closed index", func(t *testing.T) {
+		// given
+		idx := mustTaggedIndex(t, files)
+		require.NoError(t, idx.Close())
+		// when
+		_, err := idx.FindByTag(t.Context(), mustParseURIs(t, []string{critical}), false, nil)
+		// then
+		assert.ErrorContains(t, err, "database is closed")
+	})
+}
+
+func mustParseURIs(t testing.TB, addresses []string) []*uri.URI {
+	t.Helper()
+	uris := make([]*uri.URI, 0, len(addresses))
+	for _, address := range addresses {
+		uris = append(uris, mustParseURI(t, address))
+	}
+	return uris
+}
+
+func mustTaggedIndex(t testing.TB, files []storage.EntityFile) *index.Index {
+	t.Helper()
+	idx := mustOpen(t, ":memory:")
+	t.Cleanup(func() { _ = idx.Close() })
+	for _, file := range files {
+		file.Path = storage.FilePath(file.URI)
+		mustAddEntities(t, idx, file)
+	}
+	return idx
+}
+
 func mustSearchIndex(t testing.TB, entities []index.FoundEntity) *index.Index {
 	t.Helper()
 	idx := mustOpen(t, ":memory:")

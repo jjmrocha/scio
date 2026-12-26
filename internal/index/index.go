@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"strings"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
 
@@ -93,6 +94,21 @@ func insertEntities(tx *sql.Tx, entities []storage.EntityFile) error {
 		if _, err := stmt.Exec(e.URI.Raw, e.URI.Entity, nullableName(e.Name), e.Path); err != nil {
 			return fmt.Errorf("failed to record %s: %w", e.URI, err)
 		}
+
+		if err := insertTags(tx, e.URI.Raw, e.Tags); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func insertTags(tx *sql.Tx, address string, tags []string) error {
+	for _, tag := range tags {
+		_, err := tx.Exec("INSERT INTO entity_tags (entity_uri, tag_uri) VALUES (?, ?) ON CONFLICT DO NOTHING", address, strings.ToLower(tag))
+		if err != nil {
+			return fmt.Errorf("failed to record the tags of %s: %w", address, err)
+		}
 	}
 
 	return nil
@@ -154,13 +170,20 @@ var ErrNotFound = errors.New("entity not found")
 // LoadFunc returns the current content of an entity, or ErrNotFound.
 type LoadFunc func(u *uri.URI) ([]byte, error)
 
+// EntityUpdate is the new state of an entity. Tags is the full list, not only the changed ones.
+type EntityUpdate struct {
+	Name    string
+	Tags    []string
+	Content []byte
+}
+
 // UpdateEntity holds the write lock while readFile and change run, so they must not call the index.
 // change can read other entities with load, which works only while change runs.
 func (i *Index) UpdateEntity(
 	ctx context.Context,
 	u *uri.URI,
 	readFile func(u *uri.URI) ([]byte, error),
-	change func(current []byte, load LoadFunc) (name string, content []byte, err error),
+	change func(current []byte, load LoadFunc) (EntityUpdate, error),
 ) error {
 	tx, err := i.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -178,17 +201,25 @@ func (i *Index) UpdateEntity(
 		return err
 	}
 
-	name, content, err := change(current, load)
+	update, err := change(current, load)
 	if err != nil {
 		return err
 	}
 
-	_, err = tx.ExecContext(ctx, "UPDATE entities SET name = ? WHERE uri = ?", nullableName(name), u.Raw)
+	_, err = tx.ExecContext(ctx, "UPDATE entities SET name = ? WHERE uri = ?", nullableName(update.Name), u.Raw)
 	if err != nil {
 		return fmt.Errorf("failed to update %s: %w", u, err)
 	}
 
-	if err = queueWrite(ctx, tx, u, content); err != nil {
+	if _, err = tx.ExecContext(ctx, "DELETE FROM entity_tags WHERE entity_uri = ?", u.Raw); err != nil {
+		return fmt.Errorf("failed to clear the tags of %s: %w", u, err)
+	}
+
+	if err = insertTags(tx, u.Raw, update.Tags); err != nil {
+		return err
+	}
+
+	if err = queueWrite(ctx, tx, u, update.Content); err != nil {
 		return err
 	}
 

@@ -21,13 +21,15 @@ CREATE TABLE IF NOT EXISTS entities (
 
 CREATE INDEX IF NOT EXISTS idx_entity_type ON entities(entity_type);
 
+-- tag_uri has no foreign key, because a file edited by hand can name a tag that does not exist.
 CREATE TABLE IF NOT EXISTS entity_tags (
     entity_uri TEXT NOT NULL,
     tag_uri    TEXT NOT NULL,
     PRIMARY KEY (entity_uri, tag_uri),
-    FOREIGN KEY (entity_uri) REFERENCES entities(uri),
-    FOREIGN KEY (tag_uri) REFERENCES entities(uri)
+    FOREIGN KEY (entity_uri) REFERENCES entities(uri)
 );
+
+CREATE INDEX IF NOT EXISTS idx_entity_tags_tag ON entity_tags(tag_uri);
 
 CREATE TABLE IF NOT EXISTS entity_relations (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,

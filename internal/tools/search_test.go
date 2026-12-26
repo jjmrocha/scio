@@ -3,6 +3,7 @@ package tools_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
@@ -163,6 +164,163 @@ func TestFindByName(t *testing.T) {
 		assert.True(t, result.IsError)
 		assert.Contains(t, mustResultText(t, result), `missing properties: ["query"]`)
 	})
+}
+
+func TestFindByTag(t *testing.T) {
+	const tagPattern = `^scio://(contexts/[a-z0-9][a-z0-9-]*/)?tags/[a-z0-9][a-z0-9-]*$`
+	const scopePattern = `^scio://contexts/[a-z0-9][a-z0-9-]*(/domains/[a-z0-9][a-z0-9-]*)?$`
+
+	const shopItem = `{"entity":"context","uri":"scio://contexts/shop","name":"Shop","matched_tags":["scio://tags/critical"]}`
+	const shopBothItem = `{"entity":"context","uri":"scio://contexts/shop","name":"Shop","matched_tags":["scio://tags/critical","scio://tags/rule"]}`
+	const discountItem = `{"entity":"concept","uri":"scio://contexts/shop/domains/pricing/concepts/discount","name":"Discount","matched_tags":["scio://tags/critical"]}`
+
+	t.Run("returns the matches as JSON", func(t *testing.T) {
+		tests := []struct {
+			name      string
+			arguments map[string]any
+			expected  string
+		}{
+			{name: "any tag", arguments: map[string]any{"tags": []string{"scio://tags/critical", "scio://tags/rule"}}, expected: `[` + shopBothItem + `,` + discountItem + `]`},
+			{name: "null options", arguments: map[string]any{"tags": []string{"scio://tags/critical"}, "match_all": nil, "uri": nil}, expected: `[` + shopItem + `,` + discountItem + `]`},
+			{name: "every tag", arguments: map[string]any{"tags": []string{"scio://tags/critical", "scio://tags/rule"}, "match_all": true}, expected: `[` + shopBothItem + `]`},
+			{name: "inside a domain, uppercase addresses", arguments: map[string]any{"tags": []string{"scio://tags/CRITICAL"}, "uri": "scio://contexts/shop/domains/PRICING"}, expected: `[` + discountItem + `]`},
+			{name: "no match gives an empty list", arguments: map[string]any{"tags": []string{"scio://tags/unused"}}, expected: `[]`},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				server := mustTagSearchServer(t)
+				before := server.wakeCount.Load()
+				// when
+				result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "find_by_tag", Arguments: tc.arguments})
+				// then
+				require.NoError(t, err)
+				require.False(t, result.IsError, mustResultText(t, result))
+				assert.JSONEq(t, tc.expected, mustResultText(t, result))
+				assert.Equal(t, before, server.wakeCount.Load())
+			})
+		}
+	})
+
+	t.Run("forgets a removed tag", func(t *testing.T) {
+		// given
+		server := mustTagSearchServer(t)
+		mustCallTool(t, server, "context_remove_tag", map[string]any{"uri": "scio://contexts/shop", "tag": "scio://tags/critical", "expected_version": 3})
+		arguments := map[string]any{"tags": []string{"scio://tags/critical"}}
+		// when
+		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "find_by_tag", Arguments: arguments})
+		// then
+		require.NoError(t, err)
+		assert.JSONEq(t, `[`+discountItem+`]`, mustResultText(t, result))
+	})
+
+	t.Run("still finds an entity after another change", func(t *testing.T) {
+		tests := []struct {
+			name       string
+			uri        string
+			entityType string
+			tool       string
+			arguments  map[string]any
+		}{
+			{name: "context update", uri: "scio://contexts/shop", entityType: "context", tool: "context_update", arguments: map[string]any{"description": "New."}},
+			{name: "domain update", uri: "scio://contexts/shop/domains/pricing", entityType: "domain", tool: "domain_update", arguments: map[string]any{"description": "New."}},
+			{name: "concept update", uri: discountURI, entityType: "concept", tool: "concept_update", arguments: map[string]any{"description": "New."}},
+			{name: "added source", uri: discountURI, entityType: "concept", tool: "concept_add_source", arguments: map[string]any{"type": "url", "href": "https://example.com/discounts"}},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				server := mustTagSearchServer(t)
+				mustCallTool(t, server, tc.entityType+"_add_tag", map[string]any{"uri": tc.uri, "tag": "scio://tags/unused"})
+				versions := map[string]int{"context": 4, "domain": 2, "concept": 3}
+				arguments := map[string]any{"uri": tc.uri, "expected_version": versions[tc.entityType]}
+				maps.Copy(arguments, tc.arguments)
+				mustCallTool(t, server, tc.tool, arguments)
+				search := map[string]any{"tags": []string{"scio://tags/unused"}}
+				// when
+				result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "find_by_tag", Arguments: search})
+				// then
+				require.NoError(t, err)
+				var items []struct{ URI string }
+				require.NoError(t, json.Unmarshal([]byte(mustResultText(t, result)), &items))
+				require.Len(t, items, 1)
+				assert.Equal(t, tc.uri, items[0].URI)
+			})
+		}
+	})
+
+	t.Run("bad input", func(t *testing.T) {
+		tests := []struct {
+			name            string
+			arguments       map[string]any
+			expectedCode    string
+			expectedDetails map[string]any
+		}{
+			{
+				name: "no tags", arguments: map[string]any{"tags": []string{}}, expectedCode: "VALIDATION_FAILED",
+				expectedDetails: map[string]any{"field": "tags", "value": []any{}, "constraint": "must have at least one tag"},
+			},
+			{
+				name: "second tag is not a tag address", arguments: map[string]any{"tags": []string{"scio://tags/critical", "critical"}}, expectedCode: "INVALID_URI_FORMAT",
+				expectedDetails: map[string]any{"uri": "critical", "expected_pattern": tagPattern},
+			},
+			{
+				name: "concept as area", arguments: map[string]any{"tags": []string{"scio://tags/critical"}, "uri": discountURI}, expectedCode: "INVALID_URI_FORMAT",
+				expectedDetails: map[string]any{"uri": discountURI, "expected_pattern": scopePattern},
+			},
+			{
+				name: "unknown tag", arguments: map[string]any{"tags": []string{"scio://tags/critical", "scio://tags/other"}}, expectedCode: "NOT_FOUND",
+				expectedDetails: map[string]any{"entity_type": "tag", "uri": "scio://tags/other"},
+			},
+			{
+				name: "unknown domain", arguments: map[string]any{"tags": []string{"scio://tags/critical"}, "uri": "scio://contexts/shop/domains/other"}, expectedCode: "NOT_FOUND",
+				expectedDetails: map[string]any{"entity_type": "domain", "uri": "scio://contexts/shop/domains/other"},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				server := mustTagSearchServer(t)
+				// when
+				result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "find_by_tag", Arguments: tc.arguments})
+				// then
+				require.NoError(t, err)
+				assert.True(t, result.IsError)
+				toolErr := mustToolError(t, result)
+				assert.Equal(t, tc.expectedCode, toolErr.ErrorCode)
+				assert.Equal(t, tc.expectedDetails, toolErr.Details)
+			})
+		}
+	})
+
+	t.Run("missing tags", func(t *testing.T) {
+		// given
+		server := mustServer(t, mustIndex(t))
+		// when
+		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "find_by_tag", Arguments: map[string]any{}})
+		// then
+		require.NoError(t, err)
+		assert.True(t, result.IsError)
+		assert.Contains(t, mustResultText(t, result), `missing properties: ["tags"]`)
+	})
+}
+
+func mustTagSearchServer(t testing.TB) *testServer {
+	t.Helper()
+	server := mustServer(t, mustIndex(t))
+	for _, tag := range []string{"scio://tags/critical", "scio://tags/rule", "scio://tags/unused"} {
+		mustCallTool(t, server, "tag_create", map[string]any{"uri": tag, "description": "A tag.", "allowed-entities": []string{}})
+	}
+	mustCallTool(t, server, "context_create", entityArguments("scio://contexts/shop", "Shop"))
+	mustCallTool(t, server, "domain_create", entityArguments("scio://contexts/shop/domains/pricing", "Pricing"))
+	mustCallTool(t, server, "concept_create", entityArguments(discountURI, "Discount"))
+	mustCallTool(t, server, "context_add_tag", map[string]any{"uri": "scio://contexts/shop", "tag": "scio://tags/critical"})
+	mustCallTool(t, server, "context_add_tag", map[string]any{"uri": "scio://contexts/shop", "tag": "scio://tags/rule"})
+	mustCallTool(t, server, "concept_add_tag", map[string]any{"uri": discountURI, "tag": "scio://tags/critical"})
+	return server
 }
 
 func mustSearchServer(t testing.TB) *testServer {

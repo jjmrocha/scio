@@ -108,3 +108,76 @@ func searchScope(raw *string) (*uri.URI, error) {
 
 	return u, nil
 }
+
+var findByTagTool = &mcp.Tool{
+	Name:  "find_by_tag",
+	Title: "Find by Tag",
+	Description: "Finds contexts, domains and concepts by their tags, ordered by address. " +
+		"An entity needs at least one of the tags, or every tag when match_all is true. " +
+		"Returns a JSON list with the type, the address, the name and the matched tags of each entity.",
+	Annotations: &mcp.ToolAnnotations{
+		ReadOnlyHint:    true,
+		DestructiveHint: new(false),
+		OpenWorldHint:   new(false),
+	},
+}
+
+type findByTagInput struct {
+	Tags     []string `json:"tags" jsonschema:"the full addresses of one or more tags, such as scio://tags/critical"`
+	MatchAll *bool    `json:"match_all,omitempty" jsonschema:"true to return only entities that have every tag. The default is false."`
+	URI      *string  `json:"uri,omitempty" jsonschema:"the address of a context or a domain, to search only there"`
+}
+
+type taggedItem struct {
+	foundItem
+	MatchedTags []string `json:"matched_tags"`
+}
+
+func (h *handlers) findByTag(ctx context.Context, _ *mcp.CallToolRequest, in findByTagInput) (*mcp.CallToolResult, any, error) {
+	tags, err := searchTags(in.Tags)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	scope, err := searchScope(in.URI)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	found, err := h.idx.FindByTag(ctx, tags, valueOr(in.MatchAll, false), scope)
+	if missing, ok := errors.AsType[*index.MissingError](err); ok {
+		return nil, nil, outputs.NotFound(missing.URI.Entity, missing.URI.Raw)
+	}
+
+	if err != nil {
+		return nil, nil, err
+	}
+
+	data, err := json.Marshal(fn.Map(found, func(entity index.TaggedEntity) taggedItem {
+		return taggedItem{foundItem: foundItem(entity.FoundEntity), MatchedTags: entity.MatchedTags}
+	}))
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return textResult(string(data)), nil, nil
+}
+
+func searchTags(raw []string) ([]*uri.URI, error) {
+	if len(raw) == 0 {
+		return nil, outputs.ValidationFailed("tags", raw, "must have at least one tag")
+	}
+
+	tags := make([]*uri.URI, 0, len(raw))
+
+	for _, address := range raw {
+		tag, err := parseAddress(address, tagAddress)
+		if err != nil {
+			return nil, err
+		}
+
+		tags = append(tags, tag)
+	}
+
+	return tags, nil
+}

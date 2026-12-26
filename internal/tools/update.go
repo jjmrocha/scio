@@ -54,14 +54,14 @@ func (h *handlers) tagUpdate(ctx context.Context, _ *mcp.CallToolRequest, in tag
 		return nil, nil, err
 	}
 
-	return h.updateEntity(ctx, u, func(current string) (string, string, error) {
+	return h.updateEntity(ctx, u, func(current string) (index.EntityUpdate, error) {
 		tag, err := model.ParseTag(current)
 		if err != nil {
-			return "", "", err
+			return index.EntityUpdate{}, err
 		}
 
 		if err = checkRevision(u, tag.Schema, tag.Version, &in.ExpectedVersion); err != nil {
-			return "", "", err
+			return index.EntityUpdate{}, err
 		}
 
 		if allowed != nil {
@@ -74,7 +74,7 @@ func (h *handlers) tagUpdate(ctx context.Context, _ *mcp.CallToolRequest, in tag
 
 		content, err := model.EncodeTag(tag)
 
-		return "", content, err
+		return index.EntityUpdate{Content: []byte(content)}, err
 	})
 }
 
@@ -132,14 +132,14 @@ func (h *handlers) relationUpdate(ctx context.Context, _ *mcp.CallToolRequest, i
 		return nil, nil, err
 	}
 
-	return h.updateEntity(ctx, u, func(current string) (string, string, error) {
+	return h.updateEntity(ctx, u, func(current string) (index.EntityUpdate, error) {
 		relation, err := model.ParseRelationType(current)
 		if err != nil {
-			return "", "", err
+			return index.EntityUpdate{}, err
 		}
 
 		if err = checkRevision(u, relation.Schema, relation.Version, &in.ExpectedVersion); err != nil {
-			return "", "", err
+			return index.EntityUpdate{}, err
 		}
 
 		if sources != nil {
@@ -158,7 +158,7 @@ func (h *handlers) relationUpdate(ctx context.Context, _ *mcp.CallToolRequest, i
 
 		content, err := model.EncodeRelationType(relation)
 
-		return "", content, err
+		return index.EntityUpdate{Content: []byte(content)}, err
 	})
 }
 
@@ -219,14 +219,14 @@ func (h *handlers) contextUpdate(ctx context.Context, _ *mcp.CallToolRequest, in
 		return nil, nil, err
 	}
 
-	return h.updateEntity(ctx, u, func(current string) (string, string, error) {
+	return h.updateEntity(ctx, u, func(current string) (index.EntityUpdate, error) {
 		knowledge, err := model.ParseContext(current)
 		if err != nil {
-			return "", "", err
+			return index.EntityUpdate{}, err
 		}
 
 		if err = checkRevision(u, knowledge.Schema, knowledge.Version, &in.ExpectedVersion); err != nil {
-			return "", "", err
+			return index.EntityUpdate{}, err
 		}
 
 		knowledge.Name = valueOr(in.Name, knowledge.Name)
@@ -236,7 +236,7 @@ func (h *handlers) contextUpdate(ctx context.Context, _ *mcp.CallToolRequest, in
 
 		content, err := model.EncodeContext(knowledge)
 
-		return knowledge.Name, content, err
+		return index.EntityUpdate{Name: knowledge.Name, Tags: knowledge.Tags, Content: []byte(content)}, err
 	})
 }
 
@@ -251,14 +251,14 @@ func (h *handlers) domainUpdate(ctx context.Context, _ *mcp.CallToolRequest, in 
 		return nil, nil, err
 	}
 
-	return h.updateEntity(ctx, u, func(current string) (string, string, error) {
+	return h.updateEntity(ctx, u, func(current string) (index.EntityUpdate, error) {
 		domain, err := model.ParseDomain(current)
 		if err != nil {
-			return "", "", err
+			return index.EntityUpdate{}, err
 		}
 
 		if err = checkRevision(u, domain.Schema, domain.Version, &in.ExpectedVersion); err != nil {
-			return "", "", err
+			return index.EntityUpdate{}, err
 		}
 
 		domain.Name = valueOr(in.Name, domain.Name)
@@ -268,7 +268,7 @@ func (h *handlers) domainUpdate(ctx context.Context, _ *mcp.CallToolRequest, in 
 
 		content, err := model.EncodeDomain(domain)
 
-		return domain.Name, content, err
+		return index.EntityUpdate{Name: domain.Name, Tags: domain.Tags, Content: []byte(content)}, err
 	})
 }
 
@@ -283,14 +283,14 @@ func (h *handlers) conceptUpdate(ctx context.Context, _ *mcp.CallToolRequest, in
 		return nil, nil, err
 	}
 
-	return h.updateEntity(ctx, u, func(current string) (string, string, error) {
+	return h.updateEntity(ctx, u, func(current string) (index.EntityUpdate, error) {
 		concept, err := model.ParseConcept(current)
 		if err != nil {
-			return "", "", err
+			return index.EntityUpdate{}, err
 		}
 
 		if err = checkRevision(u, concept.Schema, concept.Version, &in.ExpectedVersion); err != nil {
-			return "", "", err
+			return index.EntityUpdate{}, err
 		}
 
 		concept.Name = valueOr(in.Name, concept.Name)
@@ -300,16 +300,16 @@ func (h *handlers) conceptUpdate(ctx context.Context, _ *mcp.CallToolRequest, in
 
 		content, err := model.EncodeConcept(concept)
 
-		return concept.Name, content, err
+		return index.EntityUpdate{Name: concept.Name, Tags: concept.Tags, Content: []byte(content)}, err
 	})
 }
 
 func (h *handlers) updateEntity(
 	ctx context.Context,
 	u *uri.URI,
-	change func(current string) (name, content string, err error),
+	change func(current string) (index.EntityUpdate, error),
 ) (*mcp.CallToolResult, any, error) {
-	updated, err := h.saveChange(ctx, u, func(current string, _ index.LoadFunc) (string, string, error) {
+	updated, err := h.saveChange(ctx, u, func(current string, _ index.LoadFunc) (index.EntityUpdate, error) {
 		return change(current)
 	})
 	if err != nil {
@@ -322,15 +322,15 @@ func (h *handlers) updateEntity(
 func (h *handlers) saveChange(
 	ctx context.Context,
 	u *uri.URI,
-	change func(current string, load index.LoadFunc) (name, content string, err error),
+	change func(current string, load index.LoadFunc) (index.EntityUpdate, error),
 ) (string, error) {
 	var updated string
 
-	err := h.idx.UpdateEntity(ctx, u, h.readFile, func(current []byte, load index.LoadFunc) (string, []byte, error) {
-		name, content, err := change(string(current), load)
-		updated = content
+	err := h.idx.UpdateEntity(ctx, u, h.readFile, func(current []byte, load index.LoadFunc) (index.EntityUpdate, error) {
+		update, err := change(string(current), load)
+		updated = string(update.Content)
 
-		return name, []byte(content), err
+		return update, err
 	})
 	if errors.Is(err, index.ErrNotFound) {
 		return "", outputs.NotFound(u.Entity, u.Raw)

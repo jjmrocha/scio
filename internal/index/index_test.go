@@ -531,9 +531,9 @@ func TestUpdateEntity(t *testing.T) {
 					mustAddPendingWrite(t, path, "scio://contexts/shop", tc.pending)
 				}
 				var received string
-				change := func(current []byte, _ index.LoadFunc) (string, []byte, error) {
+				change := func(current []byte, _ index.LoadFunc) (index.EntityUpdate, error) {
 					received = string(current)
-					return tc.newName, []byte("new content"), nil
+					return index.EntityUpdate{Name: tc.newName, Content: []byte("new content")}, nil
 				}
 				// when
 				err := idx.UpdateEntity(t.Context(), shop.URI, readText("from the file"), change)
@@ -551,6 +551,60 @@ func TestUpdateEntity(t *testing.T) {
 		}
 	})
 
+	t.Run("replaces the tags of this entity only", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			tags     []string
+			expected []tagRow
+		}{
+			{name: "new list", tags: []string{"scio://tags/open", "scio://tags/rule"}, expected: []tagRow{{"scio://contexts/shop", "scio://tags/open"}, {"scio://contexts/shop", "scio://tags/rule"}}},
+			{name: "uppercase and repeated", tags: []string{"scio://tags/RULE", "scio://tags/rule"}, expected: []tagRow{{"scio://contexts/shop", "scio://tags/rule"}}},
+			{name: "no tags"},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				path := filepath.Join(t.TempDir(), "knowledge.db")
+				idx := mustOpen(t, path)
+				t.Cleanup(func() { _ = idx.Close() })
+				tagged := shop
+				tagged.Tags = []string{"scio://tags/critical", "scio://tags/rule"}
+				bank := storage.EntityFile{URI: mustParseURI(t, "scio://contexts/bank"), Name: "Bank", Tags: []string{"scio://tags/critical"}, Path: "contexts/bank/context.md"}
+				mustAddEntities(t, idx, tagged, bank)
+				change := func([]byte, index.LoadFunc) (index.EntityUpdate, error) {
+					return index.EntityUpdate{Name: "Shop", Tags: tc.tags, Content: []byte("new")}, nil
+				}
+				// when
+				err := idx.UpdateEntity(t.Context(), shop.URI, readText("text"), change)
+				// then
+				assert.NoError(t, err)
+				expected := append([]tagRow{{"scio://contexts/bank", "scio://tags/critical"}}, tc.expected...)
+				assert.Equal(t, expected, mustTagRows(t, path))
+			})
+		}
+	})
+
+	t.Run("failure keeps the old tags", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		tagged := shop
+		tagged.Tags = []string{"scio://tags/critical"}
+		mustAddEntities(t, idx, tagged)
+		ctx, cancel := context.WithCancel(t.Context())
+		change := func([]byte, index.LoadFunc) (index.EntityUpdate, error) {
+			cancel()
+			return index.EntityUpdate{Name: "Shop", Content: []byte("new")}, nil
+		}
+		// when
+		err := idx.UpdateEntity(ctx, shop.URI, readText("text"), change)
+		// then
+		assert.Error(t, err)
+		assert.Equal(t, []tagRow{{"scio://contexts/shop", "scio://tags/critical"}}, mustTagRows(t, path))
+	})
+
 	t.Run("failure records nothing", func(t *testing.T) {
 		errRead := errors.New("read failed")
 		errChange := errors.New("change failed")
@@ -559,14 +613,16 @@ func TestUpdateEntity(t *testing.T) {
 			name     string
 			rawURI   string
 			readFile func(*uri.URI) ([]byte, error)
-			change   func([]byte, index.LoadFunc) (string, []byte, error)
+			change   func([]byte, index.LoadFunc) (index.EntityUpdate, error)
 			expected error
 		}{
 			{name: "unknown address", rawURI: "scio://contexts/other", readFile: readText("text"), change: replaceWith("Other", "new"), expected: index.ErrNotFound},
 			{name: "file cannot be read", rawURI: "scio://contexts/shop", readFile: func(*uri.URI) ([]byte, error) { return nil, errRead }, change: replaceWith("Other", "new"), expected: errRead},
 			{
 				name: "change fails", rawURI: "scio://contexts/shop", readFile: readText("text"),
-				change:   func([]byte, index.LoadFunc) (string, []byte, error) { return "Other", []byte("new"), errChange },
+				change: func([]byte, index.LoadFunc) (index.EntityUpdate, error) {
+					return index.EntityUpdate{Name: "Other", Content: []byte("new")}, errChange
+				},
 				expected: errChange,
 			},
 		}
@@ -596,9 +652,9 @@ func TestUpdateEntity(t *testing.T) {
 		t.Cleanup(func() { _ = idx.Close() })
 		mustAddEntities(t, idx, shop)
 		ctx, cancel := context.WithCancel(t.Context())
-		change := func([]byte, index.LoadFunc) (string, []byte, error) {
+		change := func([]byte, index.LoadFunc) (index.EntityUpdate, error) {
 			cancel()
-			return "Other", []byte("new"), nil
+			return index.EntityUpdate{Name: "Other", Content: []byte("new")}, nil
 		}
 		// when
 		err := idx.UpdateEntity(ctx, shop.URI, readText("text"), change)
@@ -634,9 +690,9 @@ func TestUpdateEntity(t *testing.T) {
 				loadURI := mustParseURI(t, tc.loadURI)
 				var loaded []byte
 				var loadErr error
-				change := func(_ []byte, load index.LoadFunc) (string, []byte, error) {
+				change := func(_ []byte, load index.LoadFunc) (index.EntityUpdate, error) {
 					loaded, loadErr = load(loadURI)
-					return "Shop", []byte("new content"), nil
+					return index.EntityUpdate{Name: "Shop", Content: []byte("new content")}, nil
 				}
 				readFile := func(u *uri.URI) ([]byte, error) { return []byte("file of " + u.Raw), nil }
 				// when
@@ -668,12 +724,12 @@ func TestUpdateEntity(t *testing.T) {
 		t.Cleanup(func() { _ = second.Close() })
 		mustAddEntities(t, first, shop)
 		errConflict := errors.New("version conflict")
-		change := func(current []byte, _ index.LoadFunc) (string, []byte, error) {
+		change := func(current []byte, _ index.LoadFunc) (index.EntityUpdate, error) {
 			if string(current) != "version 1" {
-				return "", nil, errConflict
+				return index.EntityUpdate{}, errConflict
 			}
 			time.Sleep(20 * time.Millisecond) // gives the other update time to start
-			return "Shop", []byte("version 2"), nil
+			return index.EntityUpdate{Name: "Shop", Content: []byte("version 2")}, nil
 		}
 		results := make(chan error, 2)
 		// when
@@ -689,8 +745,10 @@ func readText(text string) func(*uri.URI) ([]byte, error) {
 	return func(*uri.URI) ([]byte, error) { return []byte(text), nil }
 }
 
-func replaceWith(name, content string) func([]byte, index.LoadFunc) (string, []byte, error) {
-	return func([]byte, index.LoadFunc) (string, []byte, error) { return name, []byte(content), nil }
+func replaceWith(name, content string) func([]byte, index.LoadFunc) (index.EntityUpdate, error) {
+	return func([]byte, index.LoadFunc) (index.EntityUpdate, error) {
+		return index.EntityUpdate{Name: name, Content: []byte(content)}, nil
+	}
 }
 
 func TestEntityPath(t *testing.T) {
@@ -995,6 +1053,21 @@ func (c *flushOnSecondCheck) Err() error {
 }
 
 func TestRebuild(t *testing.T) {
+	t.Run("replaces the tags with the scanned ones", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		shop := storage.EntityFile{URI: mustParseURI(t, "scio://contexts/shop"), Name: "Shop", Tags: []string{"scio://tags/critical"}, Path: "contexts/shop/context.md"}
+		mustAddEntities(t, idx, shop)
+		shop.Tags = []string{"scio://tags/RULE", "scio://tags/rule"}
+		// when
+		_, err := idx.Rebuild(t.Context(), applyNothing, func() ([]storage.EntityFile, error) { return []storage.EntityFile{shop}, nil })
+		// then
+		assert.NoError(t, err)
+		assert.Equal(t, []tagRow{{"scio://contexts/shop", "scio://tags/rule"}}, mustTagRows(t, path))
+	})
+
 	t.Run("replaces the entities with the scanned ones", func(t *testing.T) {
 		// given
 		path := filepath.Join(t.TempDir(), "knowledge.db")
@@ -1194,6 +1267,32 @@ func mustAddEntities(t testing.TB, idx *index.Index, entities ...storage.EntityF
 	if err := idx.AddEntities(entities); err != nil {
 		t.Fatalf("AddEntities: unexpected error: %v", err)
 	}
+}
+
+type tagRow struct{ entityURI, tagURI string }
+
+func mustTagRows(t testing.TB, path string) []tagRow {
+	t.Helper()
+	db := mustOpenDB(t, path)
+
+	rows, err := db.Query("SELECT entity_uri, tag_uri FROM entity_tags ORDER BY entity_uri, tag_uri")
+	if err != nil {
+		t.Fatalf("reading the tags: unexpected error: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var result []tagRow
+	for rows.Next() {
+		var row tagRow
+		if err := rows.Scan(&row.entityURI, &row.tagURI); err != nil {
+			t.Fatalf("reading a tag: unexpected error: %v", err)
+		}
+		result = append(result, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading the tags: unexpected error: %v", err)
+	}
+	return result
 }
 
 func mustCountRows(t testing.TB, path, table string) int {

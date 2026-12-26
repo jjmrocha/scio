@@ -811,8 +811,9 @@ func TestRegister(t *testing.T) {
 		"concept_remove_tag": "Remove Tag from Concept",
 
 		"find_by_name": "Find by Name",
+		"find_by_tag":  "Find by Tag",
 	}
-	readOnly := map[string]bool{"find_by_name": true}
+	readOnly := map[string]bool{"find_by_name": true, "find_by_tag": true}
 	destructive := map[string]bool{
 		"concept_remove_source": true,
 		"context_remove_tag":    true,

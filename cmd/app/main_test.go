@@ -387,6 +387,24 @@ func TestRun(t *testing.T) {
 		assert.NoError(t, <-done)
 	})
 
+	t.Run("finds an entity by a tag from its file and by a tag that an agent adds", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustWriteFile(t, root, "tags/critical.md", "---\nentity: tag\nschema: 1\nuri: scio://tags/critical\nversion: 1\n---\n")
+		mustWriteFile(t, root, "tags/rule.md", "---\nentity: tag\nschema: 1\nuri: scio://tags/rule\nversion: 1\n---\n")
+		mustWriteFile(t, root, "contexts/shop/context.md", "---\nentity: context\nschema: 1\nuri: scio://contexts/shop\nname: Shop\nversion: 1\ntags:\n    - scio://tags/critical\n---\n")
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		done := startRun(t.Context(), root, serverTransport)
+		session := mustConnect(t, clientTransport)
+		mustCallTool(t, session, "context_add_tag", map[string]any{"uri": "scio://contexts/shop", "tag": "scio://tags/rule"})
+		// when
+		result := mustCallTool(t, session, "find_by_tag", map[string]any{"tags": []string{"scio://tags/critical", "scio://tags/rule"}, "match_all": true})
+		// then
+		assert.JSONEq(t, `[{"entity":"context","uri":"scio://contexts/shop","name":"Shop","matched_tags":["scio://tags/critical","scio://tags/rule"]}]`, result)
+		require.NoError(t, session.Close())
+		assert.NoError(t, <-done)
+	})
+
 	t.Run("serves the collection resources", func(t *testing.T) {
 		// given
 		root := t.TempDir()
