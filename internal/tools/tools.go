@@ -45,6 +45,8 @@ func Register(server *mcp.Server, idx *index.Index, rootDir string, wake func(),
 	mcp.AddTool(server, domainRemoveTagTool, h.domainRemoveTag)
 	mcp.AddTool(server, conceptAddTagTool, h.conceptAddTag)
 	mcp.AddTool(server, conceptRemoveTagTool, h.conceptRemoveTag)
+
+	mcp.AddTool(server, findByNameTool, h.findByName)
 }
 
 func (h *handlers) timestamp() time.Time {

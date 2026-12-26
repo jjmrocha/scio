@@ -809,7 +809,10 @@ func TestRegister(t *testing.T) {
 		"domain_remove_tag":  "Remove Tag from Domain",
 		"concept_add_tag":    "Add Tag to Concept",
 		"concept_remove_tag": "Remove Tag from Concept",
+
+		"find_by_name": "Find by Name",
 	}
+	readOnly := map[string]bool{"find_by_name": true}
 	destructive := map[string]bool{
 		"concept_remove_source": true,
 		"context_remove_tag":    true,
@@ -822,6 +825,7 @@ func TestRegister(t *testing.T) {
 		require.NotNil(t, tool.Annotations, tool.Name)
 		assert.Equal(t, new(destructive[tool.Name]), tool.Annotations.DestructiveHint, tool.Name)
 		assert.Equal(t, new(false), tool.Annotations.OpenWorldHint, tool.Name)
+		assert.Equal(t, readOnly[tool.Name], tool.Annotations.ReadOnlyHint, tool.Name)
 	}
 }
 
