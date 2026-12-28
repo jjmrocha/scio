@@ -184,6 +184,56 @@ func TestConstructors(t *testing.T) {
 			expectedDetails: map[string]any{"entity_type": "tag", "uri": "scio://tags/critical", "entity_uri": "scio://contexts/shop"},
 		},
 		{
+			name: "unknown relation type",
+			build: func(t testing.TB) *outputs.AppError {
+				return outputs.RelationTypeNotFound(mustParseURI(t, "scio://contexts/shop"), "scio://relations/implements")
+			},
+			expectedCode:        outputs.ErrRelationTypeNotFound,
+			expectedDetails:     map[string]any{"relation_uri": "scio://relations/implements", "entity_uri": "scio://contexts/shop"},
+			expectedRecoverable: true,
+		},
+		{
+			name: "unknown target",
+			build: func(t testing.TB) *outputs.AppError {
+				return outputs.TargetNotFound(mustParseURI(t, "scio://contexts/shop"), model.RelationRef{Type: "scio://relations/implements", Target: "scio://contexts/bank"})
+			},
+			expectedCode:        outputs.ErrTargetNotFound,
+			expectedDetails:     map[string]any{"relation_uri": "scio://relations/implements", "target_uri": "scio://contexts/bank", "source_uri": "scio://contexts/shop"},
+			expectedRecoverable: true,
+		},
+		{
+			name: "relation type that cannot start from the entity",
+			build: func(t testing.TB) *outputs.AppError {
+				return outputs.RelationSourceMismatch(mustParseURI(t, "scio://contexts/shop"), "scio://relations/implements", []string{"concept"})
+			},
+			expectedCode:    outputs.ErrTypeMismatch,
+			expectedDetails: map[string]any{"relation_uri": "scio://relations/implements", "constraint_type": "allowed-source-entities", "expected_types": []string{"concept"}, "actual_type": "context", "entity_uri": "scio://contexts/shop"},
+		},
+		{
+			name: "relation type that cannot point to the target",
+			build: func(t testing.TB) *outputs.AppError {
+				return outputs.RelationTargetMismatch(mustParseURI(t, "scio://contexts/shop"), model.RelationRef{Type: "scio://relations/implements", Target: "scio://contexts/bank"}, "context", []string{"concept"})
+			},
+			expectedCode:    outputs.ErrTypeMismatch,
+			expectedDetails: map[string]any{"relation_uri": "scio://relations/implements", "constraint_type": "allowed-target-entities", "expected_types": []string{"concept"}, "actual_type": "context", "target_uri": "scio://contexts/bank", "entity_uri": "scio://contexts/shop"},
+		},
+		{
+			name: "relation already on the entity",
+			build: func(t testing.TB) *outputs.AppError {
+				return outputs.DuplicateRelation(mustParseURI(t, "scio://contexts/shop"), model.RelationRef{Type: "scio://relations/implements", Target: "scio://contexts/bank"})
+			},
+			expectedCode:    outputs.ErrDuplicateRelation,
+			expectedDetails: map[string]any{"relation_uri": "scio://relations/implements", "target_uri": "scio://contexts/bank", "entity_uri": "scio://contexts/shop"},
+		},
+		{
+			name: "relation not on the entity",
+			build: func(t testing.TB) *outputs.AppError {
+				return outputs.RelationNotOnEntity(mustParseURI(t, "scio://contexts/shop"), model.RelationRef{Type: "scio://relations/implements", Target: "scio://contexts/bank"})
+			},
+			expectedCode:    outputs.ErrNotFound,
+			expectedDetails: map[string]any{"entity_type": "relation", "uri": "scio://relations/implements", "target_uri": "scio://contexts/bank", "entity_uri": "scio://contexts/shop"},
+		},
+		{
 			name: "missing context of a domain",
 			build: func(t testing.TB) *outputs.AppError {
 				return outputs.ParentNotFound(mustParseURI(t, "scio://contexts/shop/domains/pricing"))

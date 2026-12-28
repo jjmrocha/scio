@@ -387,6 +387,32 @@ func TestRun(t *testing.T) {
 		assert.NoError(t, <-done)
 	})
 
+	t.Run("added relation is written to the context file", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		done := startRun(t.Context(), root, serverTransport)
+		session := mustConnect(t, clientTransport)
+		mustCallTool(t, session, "context_create", entityArguments("scio://contexts/shop", "Shop"))
+		mustCallTool(t, session, "context_create", entityArguments("scio://contexts/bank", "Bank"))
+		mustCallTool(t, session, "relation_create", map[string]any{
+			"uri": "scio://relations/uses", "description": "Uses another one.", "allowed-source-entities": []string{"context"},
+			"allowed-target-entities": []string{"context"}, "transitive": false, "symmetric": false,
+		})
+		// when
+		result := mustCallTool(t, session, "context_add_relation", map[string]any{
+			"uri": "scio://contexts/shop", "relation": "scio://relations/uses", "target": "scio://contexts/bank",
+		})
+		// then
+		assert.JSONEq(t, `{"uri":"scio://contexts/shop","version":2,"action":"relation added"}`, result)
+		assert.Eventually(t, func() bool {
+			content, readErr := os.ReadFile(filepath.Join(root, "contexts", "shop", "context.md"))
+			return readErr == nil && strings.Contains(string(content), "\nrelations:\n    - type: scio://relations/uses\n      target: scio://contexts/bank\n")
+		}, 5*time.Second, 10*time.Millisecond)
+		require.NoError(t, session.Close())
+		assert.NoError(t, <-done)
+	})
+
 	t.Run("finds an entity by a tag from its file and by a tag that an agent adds", func(t *testing.T) {
 		// given
 		root := t.TempDir()

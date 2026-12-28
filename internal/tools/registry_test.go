@@ -810,15 +810,25 @@ func TestRegister(t *testing.T) {
 		"concept_add_tag":    "Add Tag to Concept",
 		"concept_remove_tag": "Remove Tag from Concept",
 
+		"context_add_relation":    "Add Relation to Context",
+		"context_remove_relation": "Remove Relation from Context",
+		"domain_add_relation":     "Add Relation to Domain",
+		"domain_remove_relation":  "Remove Relation from Domain",
+		"concept_add_relation":    "Add Relation to Concept",
+		"concept_remove_relation": "Remove Relation from Concept",
+
 		"find_by_name": "Find by Name",
 		"find_by_tag":  "Find by Tag",
 	}
 	readOnly := map[string]bool{"find_by_name": true, "find_by_tag": true}
 	destructive := map[string]bool{
-		"concept_remove_source": true,
-		"context_remove_tag":    true,
-		"domain_remove_tag":     true,
-		"concept_remove_tag":    true,
+		"concept_remove_source":   true,
+		"context_remove_tag":      true,
+		"domain_remove_tag":       true,
+		"concept_remove_tag":      true,
+		"context_remove_relation": true,
+		"domain_remove_relation":  true,
+		"concept_remove_relation": true,
 	}
 	require.Len(t, result.Tools, len(expectedTitles))
 	for _, tool := range result.Tools {

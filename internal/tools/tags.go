@@ -139,16 +139,18 @@ func (h *handlers) addTag(ctx context.Context, in addTagInput, rule addressRule)
 		return nil, nil, outputs.ScopeViolation(u, tag.Raw)
 	}
 
-	return h.changeTags(ctx, u, in.ExpectedVersion, "tag added", func(current []string, load index.LoadFunc) ([]string, error) {
-		if hasTag(current, tag.Raw) {
-			return nil, outputs.DuplicateTag(u, tag.Raw)
+	return h.changeKnowledge(ctx, u, in.ExpectedVersion, "tag added", func(entity *knowledgeEntity, load index.LoadFunc) error {
+		if hasTag(*entity.tags, tag.Raw) {
+			return outputs.DuplicateTag(u, tag.Raw)
 		}
 
 		if err := checkTagAllowed(load, u, tag); err != nil {
-			return nil, err
+			return err
 		}
 
-		return append(current, tag.Raw), nil
+		*entity.tags = append(*entity.tags, tag.Raw)
+
+		return nil
 	})
 }
 
@@ -158,26 +160,28 @@ func (h *handlers) removeTag(ctx context.Context, in removeTagInput, rule addres
 		return nil, nil, err
 	}
 
-	return h.changeTags(ctx, u, &in.ExpectedVersion, "tag removed", func(current []string, _ index.LoadFunc) ([]string, error) {
-		if !hasTag(current, in.Tag) {
-			return nil, outputs.TagNotOnEntity(u, in.Tag)
+	return h.changeKnowledge(ctx, u, &in.ExpectedVersion, "tag removed", func(entity *knowledgeEntity, _ index.LoadFunc) error {
+		if !hasTag(*entity.tags, in.Tag) {
+			return outputs.TagNotOnEntity(u, in.Tag)
 		}
 
-		return slices.DeleteFunc(current, func(tag string) bool { return strings.EqualFold(tag, in.Tag) }), nil
+		*entity.tags = slices.DeleteFunc(*entity.tags, func(tag string) bool { return strings.EqualFold(tag, in.Tag) })
+
+		return nil
 	})
 }
 
-func (h *handlers) changeTags(
+func (h *handlers) changeKnowledge(
 	ctx context.Context,
 	u *uri.URI,
 	expectedVersion *int,
 	action string,
-	change func(current []string, load index.LoadFunc) ([]string, error),
+	change func(entity *knowledgeEntity, load index.LoadFunc) error,
 ) (*mcp.CallToolResult, any, error) {
 	var version int
 
 	_, err := h.saveChange(ctx, u, func(current string, load index.LoadFunc) (index.EntityUpdate, error) {
-		entity, err := parseTagged(u.Entity, current)
+		entity, err := parseKnowledge(u.Entity, current)
 		if err != nil {
 			return index.EntityUpdate{}, err
 		}
@@ -186,8 +190,7 @@ func (h *handlers) changeTags(
 			return index.EntityUpdate{}, err
 		}
 
-		*entity.tags, err = change(*entity.tags, load)
-		if err != nil {
+		if err = change(entity, load); err != nil {
 			return index.EntityUpdate{}, err
 		}
 
@@ -206,17 +209,18 @@ func (h *handlers) changeTags(
 	return actionResult(u, version, action)
 }
 
-// taggedEntity points into a parsed context, domain or concept, so encode sees the changes.
-type taggedEntity struct {
+// knowledgeEntity points into a parsed context, domain or concept, so encode sees the changes.
+type knowledgeEntity struct {
 	name       string
 	schema     int
 	version    *int
 	lastUpdate *time.Time
 	tags       *[]string
+	relations  *[]model.RelationRef
 	encode     func() (string, error)
 }
 
-func parseTagged(entityType, content string) (*taggedEntity, error) {
+func parseKnowledge(entityType, content string) (*knowledgeEntity, error) {
 	switch entityType {
 	case model.EntityTypeContext:
 		c, err := model.ParseContext(content)
@@ -224,23 +228,23 @@ func parseTagged(entityType, content string) (*taggedEntity, error) {
 			return nil, err
 		}
 
-		return &taggedEntity{c.Name, c.Schema, &c.Version, &c.LastUpdate, &c.Tags, func() (string, error) { return model.EncodeContext(c) }}, nil
+		return &knowledgeEntity{c.Name, c.Schema, &c.Version, &c.LastUpdate, &c.Tags, &c.Relations, func() (string, error) { return model.EncodeContext(c) }}, nil
 	case model.EntityTypeDomain:
 		d, err := model.ParseDomain(content)
 		if err != nil {
 			return nil, err
 		}
 
-		return &taggedEntity{d.Name, d.Schema, &d.Version, &d.LastUpdate, &d.Tags, func() (string, error) { return model.EncodeDomain(d) }}, nil
+		return &knowledgeEntity{d.Name, d.Schema, &d.Version, &d.LastUpdate, &d.Tags, &d.Relations, func() (string, error) { return model.EncodeDomain(d) }}, nil
 	case model.EntityTypeConcept:
 		c, err := model.ParseConcept(content)
 		if err != nil {
 			return nil, err
 		}
 
-		return &taggedEntity{c.Name, c.Schema, &c.Version, &c.LastUpdate, &c.Tags, func() (string, error) { return model.EncodeConcept(c) }}, nil
+		return &knowledgeEntity{c.Name, c.Schema, &c.Version, &c.LastUpdate, &c.Tags, &c.Relations, func() (string, error) { return model.EncodeConcept(c) }}, nil
 	default:
-		return nil, fmt.Errorf("a %s cannot have tags", entityType)
+		return nil, fmt.Errorf("a %s cannot have tags or relations", entityType)
 	}
 }
 
@@ -248,16 +252,16 @@ func hasTag(tags []string, tag string) bool {
 	return slices.ContainsFunc(tags, func(t string) bool { return strings.EqualFold(t, tag) })
 }
 
-func inScope(u, tag *uri.URI) bool {
-	if tag.Context == nil {
+func inScope(u, tagOrRelation *uri.URI) bool {
+	if tagOrRelation.Context == nil {
 		return true
 	}
 
 	if u.Entity == model.EntityTypeContext {
-		return u.Slug == *tag.Context
+		return u.Slug == *tagOrRelation.Context
 	}
 
-	return *u.Context == *tag.Context
+	return *u.Context == *tagOrRelation.Context
 }
 
 func checkTagAllowed(load index.LoadFunc, u, tagURI *uri.URI) error {

@@ -16,6 +16,11 @@ const (
 	detailSourceType = "source_type"
 	detailHref       = "href"
 	detailTagURI     = "tag_uri"
+	detailRelation   = "relation_uri"
+	detailTarget     = "target_uri"
+	detailConstraint = "constraint_type"
+	detailExpected   = "expected_types"
+	detailActual     = "actual_type"
 )
 
 type AppError struct {
@@ -168,10 +173,10 @@ func TagTypeMismatch(entity *uri.URI, tag string, allowed []string) *AppError {
 		Message:   fmt.Sprintf("the tag %s cannot be used on a %s", tag, entity.Entity),
 		ErrorCode: ErrTypeMismatch,
 		Details: map[string]any{
-			detailTagURI:     tag,
-			"expected_types": allowed,
-			"actual_type":    entity.Entity,
-			detailEntityURI:  entity.Raw,
+			detailTagURI:    tag,
+			detailExpected:  allowed,
+			detailActual:    entity.Entity,
+			detailEntityURI: entity.Raw,
 		},
 		SuggestedAction: fmt.Sprintf("Use another tag. This one allows only: %s", strings.Join(allowed, ", ")),
 	}
@@ -211,6 +216,91 @@ func TagNotOnEntity(entity *uri.URI, tag string) *AppError {
 			detailEntityURI:  entity.Raw,
 		},
 		SuggestedAction: fmt.Sprintf("Read %s and use one of its tags", entity.Raw),
+	}
+}
+
+func RelationTypeNotFound(entity *uri.URI, relation string) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("the relation type %s does not exist", relation),
+		ErrorCode: ErrRelationTypeNotFound,
+		Details: map[string]any{
+			detailRelation:  relation,
+			detailEntityURI: entity.Raw,
+		},
+		SuggestedAction: "Create the relation type first with relation_create, or use an existing one",
+		Recoverable:     true,
+	}
+}
+
+func TargetNotFound(entity *uri.URI, ref model.RelationRef) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("the target %s does not exist", ref.Target),
+		ErrorCode: ErrTargetNotFound,
+		Details: map[string]any{
+			detailRelation: ref.Type,
+			detailTarget:   ref.Target,
+			"source_uri":   entity.Raw,
+		},
+		SuggestedAction: "Check the address of the target, or create the target first",
+		Recoverable:     true,
+	}
+}
+
+func RelationSourceMismatch(entity *uri.URI, relation string, allowed []string) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("the relation type %s cannot start from a %s", relation, entity.Entity),
+		ErrorCode: ErrTypeMismatch,
+		Details: map[string]any{
+			detailRelation:   relation,
+			detailConstraint: "allowed-source-entities",
+			detailExpected:   allowed,
+			detailActual:     entity.Entity,
+			detailEntityURI:  entity.Raw,
+		},
+		SuggestedAction: fmt.Sprintf("Use another relation type. This one can start only from: %s", strings.Join(allowed, ", ")),
+	}
+}
+
+func RelationTargetMismatch(entity *uri.URI, ref model.RelationRef, targetType string, allowed []string) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("the relation type %s cannot point to a %s", ref.Type, targetType),
+		ErrorCode: ErrTypeMismatch,
+		Details: map[string]any{
+			detailRelation:   ref.Type,
+			detailConstraint: "allowed-target-entities",
+			detailExpected:   allowed,
+			detailActual:     targetType,
+			detailTarget:     ref.Target,
+			detailEntityURI:  entity.Raw,
+		},
+		SuggestedAction: fmt.Sprintf("Use another relation type or target. This one can point only to: %s", strings.Join(allowed, ", ")),
+	}
+}
+
+func DuplicateRelation(entity *uri.URI, ref model.RelationRef) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("%s already has the relation %s to %s", entity.Raw, ref.Type, ref.Target),
+		ErrorCode: ErrDuplicateRelation,
+		Details: map[string]any{
+			detailRelation:  ref.Type,
+			detailTarget:    ref.Target,
+			detailEntityURI: entity.Raw,
+		},
+		SuggestedAction: "Nothing to do: the entity already has the relation",
+	}
+}
+
+func RelationNotOnEntity(entity *uri.URI, ref model.RelationRef) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("%s does not have the relation %q to %q", entity.Raw, ref.Type, ref.Target),
+		ErrorCode: ErrNotFound,
+		Details: map[string]any{
+			detailEntityType: "relation",
+			detailURI:        ref.Type,
+			detailTarget:     ref.Target,
+			detailEntityURI:  entity.Raw,
+		},
+		SuggestedAction: fmt.Sprintf("Read %s and use the type and target of one of its relations", entity.Raw),
 	}
 }
 
