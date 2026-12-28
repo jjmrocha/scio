@@ -136,7 +136,7 @@ func (h *handlers) changeSources(
 
 		content, err := model.EncodeConcept(concept)
 
-		return index.EntityUpdate{Name: concept.Name, Tags: concept.Tags, Content: []byte(content)}, err
+		return index.EntityUpdate{Name: concept.Name, Tags: concept.Tags, Relations: concept.Relations, Content: []byte(content)}, err
 	})
 	if err != nil {
 		return nil, nil, err

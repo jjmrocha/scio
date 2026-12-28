@@ -200,7 +200,7 @@ func (h *handlers) changeKnowledge(
 
 		content, err := entity.encode()
 
-		return index.EntityUpdate{Name: entity.name, Tags: *entity.tags, Content: []byte(content)}, err
+		return index.EntityUpdate{Name: entity.name, Tags: *entity.tags, Relations: *entity.relations, Content: []byte(content)}, err
 	})
 	if err != nil {
 		return nil, nil, err

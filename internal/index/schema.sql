@@ -31,15 +31,16 @@ CREATE TABLE IF NOT EXISTS entity_tags (
 
 CREATE INDEX IF NOT EXISTS idx_entity_tags_tag ON entity_tags(tag_uri);
 
+-- relation_type_uri and target_uri have no foreign key, for the same reason as entity_tags.tag_uri.
 CREATE TABLE IF NOT EXISTS entity_relations (
-    id                INTEGER PRIMARY KEY AUTOINCREMENT,
     source_uri        TEXT NOT NULL,
     relation_type_uri TEXT NOT NULL,
     target_uri        TEXT NOT NULL,
-    FOREIGN KEY (source_uri) REFERENCES entities(uri),
-    FOREIGN KEY (relation_type_uri) REFERENCES entities(uri),
-    FOREIGN KEY (target_uri) REFERENCES entities(uri)
+    PRIMARY KEY (source_uri, relation_type_uri, target_uri),
+    FOREIGN KEY (source_uri) REFERENCES entities(uri)
 );
+
+CREATE INDEX IF NOT EXISTS idx_entity_relations_target ON entity_relations(target_uri, relation_type_uri);
 
 -- Each row means: tag_uri has broader_uri as a parent tag.
 CREATE TABLE IF NOT EXISTS tag_broader (

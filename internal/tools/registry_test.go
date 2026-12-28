@@ -817,10 +817,11 @@ func TestRegister(t *testing.T) {
 		"concept_add_relation":    "Add Relation to Concept",
 		"concept_remove_relation": "Remove Relation from Concept",
 
-		"find_by_name": "Find by Name",
-		"find_by_tag":  "Find by Tag",
+		"find_by_name":     "Find by Name",
+		"find_by_tag":      "Find by Tag",
+		"find_by_relation": "Find by Relation",
 	}
-	readOnly := map[string]bool{"find_by_name": true, "find_by_tag": true}
+	readOnly := map[string]bool{"find_by_name": true, "find_by_tag": true, "find_by_relation": true}
 	destructive := map[string]bool{
 		"concept_remove_source":   true,
 		"context_remove_tag":      true,

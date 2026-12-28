@@ -308,6 +308,157 @@ func TestFindByTag(t *testing.T) {
 	})
 }
 
+func TestFindByRelation(t *testing.T) {
+	const pricingURI = "scio://contexts/shop/domains/pricing"
+	const scopePattern = `^scio://contexts/[a-z0-9][a-z0-9-]*(/domains/[a-z0-9][a-z0-9-]*)?$`
+
+	const shopItem = `{"entity":"context","uri":"scio://contexts/shop","name":"Shop"}`
+	const pricingItem = `{"entity":"domain","uri":"scio://contexts/shop/domains/pricing","name":"Pricing"}`
+	const discountItem = `{"entity":"concept","uri":"scio://contexts/shop/domains/pricing/concepts/discount","name":"Discount"}`
+
+	t.Run("returns the matches as JSON", func(t *testing.T) {
+		tests := []struct {
+			name      string
+			arguments map[string]any
+			expected  string
+		}{
+			{name: "everywhere, null area", arguments: map[string]any{"uri": nil}, expected: `[` + shopItem + `,` + pricingItem + `,` + discountItem + `]`},
+			{
+				name:      "inside a domain, uppercase addresses",
+				arguments: map[string]any{"relation": "scio://relations/IMPLEMENTS", "target": "scio://contexts/PAYMENTS", "uri": "scio://contexts/shop/domains/PRICING"},
+				expected:  `[` + pricingItem + `,` + discountItem + `]`,
+			},
+			{name: "no match gives an empty list", arguments: map[string]any{"target": pricingURI}, expected: `[]`},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				server := mustRelationSearchServer(t)
+				before := server.wakeCount.Load()
+				arguments := relationSearchArguments(tc.arguments)
+				// when
+				result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "find_by_relation", Arguments: arguments})
+				// then
+				require.NoError(t, err)
+				require.False(t, result.IsError, mustResultText(t, result))
+				assert.JSONEq(t, tc.expected, mustResultText(t, result))
+				assert.Equal(t, before, server.wakeCount.Load())
+			})
+		}
+	})
+
+	t.Run("follows later changes of an entity", func(t *testing.T) {
+		all := `[` + shopItem + `,` + pricingItem + `,` + discountItem + `]`
+
+		tests := []struct {
+			name      string
+			tool      string
+			arguments map[string]any
+			expected  string
+		}{
+			{name: "context update", tool: "context_update", arguments: map[string]any{"uri": "scio://contexts/shop", "description": "New.", "expected_version": 4}, expected: all},
+			{name: "domain update", tool: "domain_update", arguments: map[string]any{"uri": pricingURI, "description": "New.", "expected_version": 2}, expected: all},
+			{name: "concept update", tool: "concept_update", arguments: map[string]any{"uri": discountURI, "description": "New.", "expected_version": 3}, expected: all},
+			{name: "added source", tool: "concept_add_source", arguments: map[string]any{"uri": discountURI, "type": "url", "href": "https://example.com/discounts"}, expected: all},
+			{name: "added tag", tool: "domain_add_tag", arguments: map[string]any{"uri": pricingURI, "tag": "scio://tags/unused"}, expected: all},
+			{
+				name: "removed relation", tool: "domain_remove_relation",
+				arguments: map[string]any{"uri": pricingURI, "relation": implementsURI, "target": paymentsURI, "expected_version": 2},
+				expected:  `[` + shopItem + `,` + discountItem + `]`,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				server := mustRelationSearchServer(t)
+				mustCallTool(t, server, tc.tool, tc.arguments)
+				arguments := relationSearchArguments(nil)
+				// when
+				result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "find_by_relation", Arguments: arguments})
+				// then
+				require.NoError(t, err)
+				assert.JSONEq(t, tc.expected, mustResultText(t, result))
+			})
+		}
+	})
+
+	t.Run("bad input", func(t *testing.T) {
+		tests := []struct {
+			name            string
+			arguments       map[string]any
+			expectedCode    string
+			expectedDetails map[string]any
+		}{
+			{
+				name: "tag as relation type", arguments: map[string]any{"relation": "scio://tags/critical"}, expectedCode: "INVALID_URI_FORMAT",
+				expectedDetails: map[string]any{"uri": "scio://tags/critical", "expected_pattern": relationPattern},
+			},
+			{
+				name: "tag as target", arguments: map[string]any{"target": "scio://tags/critical"}, expectedCode: "INVALID_URI_FORMAT",
+				expectedDetails: map[string]any{"uri": "scio://tags/critical", "expected_pattern": targetPattern},
+			},
+			{
+				name: "concept as area", arguments: map[string]any{"uri": discountURI}, expectedCode: "INVALID_URI_FORMAT",
+				expectedDetails: map[string]any{"uri": discountURI, "expected_pattern": scopePattern},
+			},
+			{
+				name: "unknown relation type", arguments: map[string]any{"relation": "scio://relations/other"}, expectedCode: "NOT_FOUND",
+				expectedDetails: map[string]any{"entity_type": "relation", "uri": "scio://relations/other"},
+			},
+			{
+				name: "unknown target", arguments: map[string]any{"target": discountURI + "-2"}, expectedCode: "NOT_FOUND",
+				expectedDetails: map[string]any{"entity_type": "concept", "uri": discountURI + "-2"},
+			},
+			{
+				name: "unknown area", arguments: map[string]any{"uri": "scio://contexts/other"}, expectedCode: "NOT_FOUND",
+				expectedDetails: map[string]any{"entity_type": "context", "uri": "scio://contexts/other"},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				server := mustRelationSearchServer(t)
+				arguments := relationSearchArguments(tc.arguments)
+				// when
+				result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "find_by_relation", Arguments: arguments})
+				// then
+				require.NoError(t, err)
+				assert.True(t, result.IsError)
+				toolErr := mustToolError(t, result)
+				assert.Equal(t, tc.expectedCode, toolErr.ErrorCode)
+				assert.Equal(t, tc.expectedDetails, toolErr.Details)
+			})
+		}
+	})
+}
+
+func relationSearchArguments(changes map[string]any) map[string]any {
+	arguments := map[string]any{"relation": implementsURI, "target": paymentsURI}
+	maps.Copy(arguments, changes)
+	return arguments
+}
+
+func mustRelationSearchServer(t testing.TB) *testServer {
+	t.Helper()
+	server := mustTagSearchServer(t)
+	mustCallTool(t, server, "context_create", entityArguments(paymentsURI, "Payments"))
+	relation := relationArguments(implementsURI)
+	relation["allowed-source-entities"] = []string{}
+	relation["allowed-target-entities"] = []string{}
+	mustCallTool(t, server, "relation_create", relation)
+	for tool, address := range map[string]string{
+		"context_add_relation": "scio://contexts/shop",
+		"domain_add_relation":  "scio://contexts/shop/domains/pricing",
+		"concept_add_relation": discountURI,
+	} {
+		mustCallTool(t, server, tool, relationLinkArguments(address, nil))
+	}
+	return server
+}
+
 func mustTagSearchServer(t testing.TB) *testServer {
 	t.Helper()
 	server := mustServer(t, mustIndex(t))

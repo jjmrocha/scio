@@ -181,3 +181,55 @@ func searchTags(raw []string) ([]*uri.URI, error) {
 
 	return tags, nil
 }
+
+var findByRelationTool = &mcp.Tool{
+	Name:  "find_by_relation",
+	Title: "Find by Relation",
+	Description: "Finds the contexts, domains and concepts that have a relation of one type to one target, ordered by address. " +
+		"Only relations that are stored on the found entity count, so chains and reverse links are not followed. " +
+		"Returns a JSON list with the type, the address and the name of each entity.",
+	Annotations: &mcp.ToolAnnotations{
+		ReadOnlyHint:    true,
+		DestructiveHint: new(false),
+		OpenWorldHint:   new(false),
+	},
+}
+
+type findByRelationInput struct {
+	Relation string  `json:"relation" jsonschema:"the full address of the relation type, such as scio://relations/implements"`
+	Target   string  `json:"target" jsonschema:"the address of the context, domain or concept that the relation points to"`
+	URI      *string `json:"uri,omitempty" jsonschema:"the address of a context or a domain, to find only entities there"`
+}
+
+func (h *handlers) findByRelation(ctx context.Context, _ *mcp.CallToolRequest, in findByRelationInput) (*mcp.CallToolResult, any, error) {
+	relation, err := parseAddress(in.Relation, relationAddress)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	target, err := parseTarget(in.Target)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	scope, err := searchScope(in.URI)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	found, err := h.idx.FindByRelation(ctx, index.RelationQuery{Relation: relation, Target: target, Scope: scope})
+	if missing, ok := errors.AsType[*index.MissingError](err); ok {
+		return nil, nil, outputs.NotFound(missing.URI.Entity, missing.URI.Raw)
+	}
+
+	if err != nil {
+		return nil, nil, err
+	}
+
+	data, err := json.Marshal(fn.Map(found, func(entity index.FoundEntity) foundItem { return foundItem(entity) }))
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return textResult(string(data)), nil, nil
+}

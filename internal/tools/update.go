@@ -236,7 +236,7 @@ func (h *handlers) contextUpdate(ctx context.Context, _ *mcp.CallToolRequest, in
 
 		content, err := model.EncodeContext(knowledge)
 
-		return index.EntityUpdate{Name: knowledge.Name, Tags: knowledge.Tags, Content: []byte(content)}, err
+		return index.EntityUpdate{Name: knowledge.Name, Tags: knowledge.Tags, Relations: knowledge.Relations, Content: []byte(content)}, err
 	})
 }
 
@@ -268,7 +268,7 @@ func (h *handlers) domainUpdate(ctx context.Context, _ *mcp.CallToolRequest, in 
 
 		content, err := model.EncodeDomain(domain)
 
-		return index.EntityUpdate{Name: domain.Name, Tags: domain.Tags, Content: []byte(content)}, err
+		return index.EntityUpdate{Name: domain.Name, Tags: domain.Tags, Relations: domain.Relations, Content: []byte(content)}, err
 	})
 }
 
@@ -300,7 +300,7 @@ func (h *handlers) conceptUpdate(ctx context.Context, _ *mcp.CallToolRequest, in
 
 		content, err := model.EncodeConcept(concept)
 
-		return index.EntityUpdate{Name: concept.Name, Tags: concept.Tags, Content: []byte(content)}, err
+		return index.EntityUpdate{Name: concept.Name, Tags: concept.Tags, Relations: concept.Relations, Content: []byte(content)}, err
 	})
 }
 

@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jjmrocha/scio/internal/model"
 	"github.com/jjmrocha/scio/internal/storage"
 )
 
@@ -61,6 +62,22 @@ func TestScanEntities(t *testing.T) {
 		expected := []storage.EntityFile{{
 			URI: mustParseURI(t, "scio://contexts/shop"), Name: "Shop",
 			Tags: []string{"scio://tags/critical", "scio://tags/rule"}, Path: "contexts/shop/context.md",
+		}}
+		assert.Equal(t, expected, result)
+	})
+
+	t.Run("reads the relations of an entity", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustWriteFile(t, root, "contexts/shop/context.md",
+			"---\nentity: context\nuri: scio://contexts/shop\nname: Shop\nrelations:\n    - type: scio://relations/uses\n      target: scio://contexts/bank\n---\n")
+		// when
+		result, err := storage.ScanEntities(root)
+		// then
+		assert.NoError(t, err)
+		expected := []storage.EntityFile{{
+			URI: mustParseURI(t, "scio://contexts/shop"), Name: "Shop",
+			Relations: []model.RelationRef{{Type: "scio://relations/uses", Target: "scio://contexts/bank"}}, Path: "contexts/shop/context.md",
 		}}
 		assert.Equal(t, expected, result)
 	})
@@ -120,6 +137,12 @@ func TestScanEntities(t *testing.T) {
 				name:           "tags is not a list",
 				path:           "contexts/shop/context.md",
 				content:        "---\nentity: context\nuri: scio://contexts/shop\nname: Shop\ntags: critical\n---\n",
+				expectedReason: "invalid YAML header",
+			},
+			{
+				name:           "relations is not a list",
+				path:           "contexts/shop/context.md",
+				content:        "---\nentity: context\nuri: scio://contexts/shop\nname: Shop\nrelations: uses\n---\n",
 				expectedReason: "invalid YAML header",
 			},
 			{

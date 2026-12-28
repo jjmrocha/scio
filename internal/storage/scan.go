@@ -16,17 +16,19 @@ import (
 )
 
 type EntityFile struct {
-	URI  *uri.URI
-	Name string
-	Tags []string
-	Path string
+	URI       *uri.URI
+	Name      string
+	Tags      []string
+	Relations []model.RelationRef
+	Path      string
 }
 
 type entityHeader struct {
-	Entity string   `yaml:"entity"`
-	URI    string   `yaml:"uri"`
-	Name   string   `yaml:"name"`
-	Tags   []string `yaml:"tags"`
+	Entity    string              `yaml:"entity"`
+	URI       string              `yaml:"uri"`
+	Name      string              `yaml:"name"`
+	Tags      []string            `yaml:"tags"`
+	Relations []model.RelationRef `yaml:"relations"`
 }
 
 var entityFolders = []string{"tags", "relations", "contexts"}
@@ -101,7 +103,7 @@ func readEntityFile(rootDir, fileName string) (*EntityFile, error) {
 		return nil, fmt.Errorf("%s: missing name", relPath)
 	}
 
-	return &EntityFile{URI: u, Name: header.Name, Tags: header.Tags, Path: relPath}, nil
+	return &EntityFile{URI: u, Name: header.Name, Tags: header.Tags, Relations: header.Relations, Path: relPath}, nil
 }
 
 func relativePath(rootDir, fileName string) string {

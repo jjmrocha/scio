@@ -10,6 +10,7 @@ import (
 
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
 
+	"github.com/jjmrocha/scio/internal/model"
 	"github.com/jjmrocha/scio/internal/storage"
 	"github.com/jjmrocha/scio/internal/uri"
 )
@@ -98,6 +99,10 @@ func insertEntities(tx *sql.Tx, entities []storage.EntityFile) error {
 		if err := insertTags(tx, e.URI.Raw, e.Tags); err != nil {
 			return err
 		}
+
+		if err := insertRelations(tx, e.URI.Raw, e.Relations); err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -108,6 +113,20 @@ func insertTags(tx *sql.Tx, address string, tags []string) error {
 		_, err := tx.Exec("INSERT INTO entity_tags (entity_uri, tag_uri) VALUES (?, ?) ON CONFLICT DO NOTHING", address, strings.ToLower(tag))
 		if err != nil {
 			return fmt.Errorf("failed to record the tags of %s: %w", address, err)
+		}
+	}
+
+	return nil
+}
+
+func insertRelations(tx *sql.Tx, address string, relations []model.RelationRef) error {
+	for _, relation := range relations {
+		_, err := tx.Exec(
+			"INSERT INTO entity_relations (source_uri, relation_type_uri, target_uri) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+			address, strings.ToLower(relation.Type), strings.ToLower(relation.Target),
+		)
+		if err != nil {
+			return fmt.Errorf("failed to record the relations of %s: %w", address, err)
 		}
 	}
 
@@ -170,11 +189,12 @@ var ErrNotFound = errors.New("entity not found")
 // LoadFunc returns the current content of an entity, or ErrNotFound.
 type LoadFunc func(u *uri.URI) ([]byte, error)
 
-// EntityUpdate is the new state of an entity. Tags is the full list, not only the changed ones.
+// EntityUpdate is the new state of an entity. Tags and Relations are the full lists, not only the changed ones.
 type EntityUpdate struct {
-	Name    string
-	Tags    []string
-	Content []byte
+	Name      string
+	Tags      []string
+	Relations []model.RelationRef
+	Content   []byte
 }
 
 // UpdateEntity holds the write lock while readFile and change run, so they must not call the index.
@@ -216,6 +236,14 @@ func (i *Index) UpdateEntity(
 	}
 
 	if err = insertTags(tx, u.Raw, update.Tags); err != nil {
+		return err
+	}
+
+	if _, err = tx.ExecContext(ctx, "DELETE FROM entity_relations WHERE source_uri = ?", u.Raw); err != nil {
+		return fmt.Errorf("failed to clear the relations of %s: %w", u, err)
+	}
+
+	if err = insertRelations(tx, u.Raw, update.Relations); err != nil {
 		return err
 	}
 

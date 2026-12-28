@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jjmrocha/scio/internal/index"
+	"github.com/jjmrocha/scio/internal/model"
 	"github.com/jjmrocha/scio/internal/storage"
 	"github.com/jjmrocha/scio/internal/uri"
 )
@@ -147,7 +148,7 @@ func TestFindByTag(t *testing.T) {
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
 				// given
-				idx := mustTaggedIndex(t, files)
+				idx := mustLinkedIndex(t, files)
 				tags := mustParseURIs(t, tc.tags)
 				var scope *uri.URI
 				if tc.scope != "" {
@@ -164,7 +165,7 @@ func TestFindByTag(t *testing.T) {
 
 	t.Run("finds an entity whose tag was created later", func(t *testing.T) {
 		// given
-		idx := mustTaggedIndex(t, files)
+		idx := mustLinkedIndex(t, files)
 		unknown := mustParseURI(t, "scio://tags/unknown")
 		require.NoError(t, idx.CreateEntity(t.Context(), unknown, "", []byte("Now known.\n")))
 		// when
@@ -188,7 +189,7 @@ func TestFindByTag(t *testing.T) {
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
 				// given
-				idx := mustTaggedIndex(t, files)
+				idx := mustLinkedIndex(t, files)
 				tags := mustParseURIs(t, tc.tags)
 				scope := mustParseURI(t, tc.scope)
 				// when
@@ -205,10 +206,113 @@ func TestFindByTag(t *testing.T) {
 
 	t.Run("closed index", func(t *testing.T) {
 		// given
-		idx := mustTaggedIndex(t, files)
+		idx := mustLinkedIndex(t, files)
 		require.NoError(t, idx.Close())
 		// when
 		_, err := idx.FindByTag(t.Context(), mustParseURIs(t, []string{critical}), false, nil)
+		// then
+		assert.ErrorContains(t, err, "database is closed")
+	})
+}
+
+func TestFindByRelation(t *testing.T) {
+	const uses, owns, bank, shopURI = "scio://relations/uses", "scio://relations/owns", "scio://contexts/bank", "scio://contexts/shop"
+	files := []storage.EntityFile{
+		{URI: mustParseURI(t, uses)},
+		{URI: mustParseURI(t, owns)},
+		{URI: mustParseURI(t, bank), Name: "Bank"},
+		{URI: mustParseURI(t, "scio://contexts/shop-2"), Name: "Second Store", Relations: []model.RelationRef{{Type: uses, Target: bank}}},
+		{URI: mustParseURI(t, shopURI), Name: "Shop", Relations: []model.RelationRef{{Type: uses, Target: bank}, {Type: uses, Target: "scio://contexts/unknown"}, {Type: "scio://relations/unknown", Target: bank}}},
+		{URI: mustParseURI(t, "scio://contexts/shop/domains/rules"), Name: "Rules", Relations: []model.RelationRef{{Type: owns, Target: bank}, {Type: uses, Target: shopURI}}},
+		{URI: mustParseURI(t, "scio://contexts/shop/domains/rules/concepts/discount"), Name: "Discount", Relations: []model.RelationRef{{Type: "scio://relations/USES", Target: "scio://contexts/BANK"}}},
+	}
+	shop := index.FoundEntity{Entity: "context", URI: shopURI, Name: "Shop"}
+	shop2 := index.FoundEntity{Entity: "context", URI: "scio://contexts/shop-2", Name: "Second Store"}
+	rules := index.FoundEntity{Entity: "domain", URI: "scio://contexts/shop/domains/rules", Name: "Rules"}
+	discount := index.FoundEntity{Entity: "concept", URI: "scio://contexts/shop/domains/rules/concepts/discount", Name: "Discount"}
+
+	t.Run("returns the entities by address", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			relation string
+			target   string
+			scope    string
+			expected []index.FoundEntity
+		}{
+			{name: "everywhere", relation: uses, target: bank, expected: []index.FoundEntity{shop, shop2, discount}},
+			{name: "other type, same target", relation: owns, target: bank, expected: []index.FoundEntity{rules}},
+			{name: "same type, other target", relation: uses, target: shopURI, expected: []index.FoundEntity{rules}},
+			{name: "context without the one that starts with the same slug", relation: uses, target: bank, scope: shopURI, expected: []index.FoundEntity{shop, discount}},
+			{name: "domain finds its concepts", relation: uses, target: bank, scope: "scio://contexts/shop/domains/rules", expected: []index.FoundEntity{discount}},
+			{name: "context of the target only", relation: uses, target: bank, scope: bank, expected: []index.FoundEntity{}},
+			{name: "reverse direction is not followed", relation: owns, target: "scio://contexts/shop/domains/rules", expected: []index.FoundEntity{}},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				idx := mustLinkedIndex(t, files)
+				query := index.RelationQuery{Relation: mustParseURI(t, tc.relation), Target: mustParseURI(t, tc.target)}
+				if tc.scope != "" {
+					query.Scope = mustParseURI(t, tc.scope)
+				}
+				// when
+				result, err := idx.FindByRelation(t.Context(), query)
+				// then
+				assert.NoError(t, err)
+				assert.Equal(t, tc.expected, result)
+			})
+		}
+	})
+
+	t.Run("finds an entity whose target was created later", func(t *testing.T) {
+		// given
+		idx := mustLinkedIndex(t, files)
+		unknown := mustParseURI(t, "scio://contexts/unknown")
+		require.NoError(t, idx.CreateEntity(t.Context(), unknown, "Now Known", []byte("Now known.\n")))
+		// when
+		result, err := idx.FindByRelation(t.Context(), index.RelationQuery{Relation: mustParseURI(t, uses), Target: unknown})
+		// then
+		assert.NoError(t, err)
+		assert.Equal(t, []index.FoundEntity{shop}, result)
+	})
+
+	t.Run("names the missing address", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			relation string
+			target   string
+			scope    string
+			expected string
+		}{
+			{name: "relation type that only a file names", relation: "scio://relations/unknown", target: bank, scope: shopURI, expected: "scio://relations/unknown"},
+			{name: "target that only a file names", relation: uses, target: "scio://contexts/unknown", scope: shopURI, expected: "scio://contexts/unknown"},
+			{name: "scope", relation: uses, target: bank, scope: "scio://contexts/sho", expected: "scio://contexts/sho"},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				idx := mustLinkedIndex(t, files)
+				query := index.RelationQuery{Relation: mustParseURI(t, tc.relation), Target: mustParseURI(t, tc.target), Scope: mustParseURI(t, tc.scope)}
+				// when
+				result, err := idx.FindByRelation(t.Context(), query)
+				// then
+				assert.ErrorIs(t, err, index.ErrNotFound)
+				var missing *index.MissingError
+				require.ErrorAs(t, err, &missing)
+				assert.Equal(t, tc.expected, missing.URI.Raw)
+				assert.Nil(t, result)
+			})
+		}
+	})
+
+	t.Run("closed index", func(t *testing.T) {
+		// given
+		idx := mustLinkedIndex(t, files)
+		require.NoError(t, idx.Close())
+		// when
+		_, err := idx.FindByRelation(t.Context(), index.RelationQuery{Relation: mustParseURI(t, uses), Target: mustParseURI(t, bank)})
 		// then
 		assert.ErrorContains(t, err, "database is closed")
 	})
@@ -223,7 +327,7 @@ func mustParseURIs(t testing.TB, addresses []string) []*uri.URI {
 	return uris
 }
 
-func mustTaggedIndex(t testing.TB, files []storage.EntityFile) *index.Index {
+func mustLinkedIndex(t testing.TB, files []storage.EntityFile) *index.Index {
 	t.Helper()
 	idx := mustOpen(t, ":memory:")
 	t.Cleanup(func() { _ = idx.Close() })

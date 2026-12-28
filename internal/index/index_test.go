@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jjmrocha/scio/internal/index"
+	"github.com/jjmrocha/scio/internal/model"
 	"github.com/jjmrocha/scio/internal/storage"
 	"github.com/jjmrocha/scio/internal/uri"
 )
@@ -585,13 +586,54 @@ func TestUpdateEntity(t *testing.T) {
 		}
 	})
 
-	t.Run("failure keeps the old tags", func(t *testing.T) {
+	t.Run("replaces the relations of this entity only", func(t *testing.T) {
+		uses := model.RelationRef{Type: "scio://relations/uses", Target: "scio://contexts/bank"}
+		owns := model.RelationRef{Type: "scio://relations/owns", Target: "scio://contexts/bank"}
+		row := func(ref model.RelationRef) relationRow {
+			return relationRow{"scio://contexts/shop", ref.Type, ref.Target}
+		}
+
+		tests := []struct {
+			name      string
+			relations []model.RelationRef
+			expected  []relationRow
+		}{
+			{name: "new list", relations: []model.RelationRef{owns, {Type: owns.Type, Target: "scio://contexts/mall"}}, expected: []relationRow{row(owns), {"scio://contexts/shop", owns.Type, "scio://contexts/mall"}}},
+			{name: "uppercase and repeated", relations: []model.RelationRef{{Type: "scio://relations/USES", Target: "scio://contexts/BANK"}, uses}, expected: []relationRow{row(uses)}},
+			{name: "no relations"},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				path := filepath.Join(t.TempDir(), "knowledge.db")
+				idx := mustOpen(t, path)
+				t.Cleanup(func() { _ = idx.Close() })
+				related := shop
+				related.Relations = []model.RelationRef{uses, owns}
+				bank := storage.EntityFile{URI: mustParseURI(t, "scio://contexts/bank"), Name: "Bank", Relations: []model.RelationRef{{Type: uses.Type, Target: "scio://contexts/shop"}}, Path: "contexts/bank/context.md"}
+				mustAddEntities(t, idx, related, bank)
+				change := func([]byte, index.LoadFunc) (index.EntityUpdate, error) {
+					return index.EntityUpdate{Name: "Shop", Relations: tc.relations, Content: []byte("new")}, nil
+				}
+				// when
+				err := idx.UpdateEntity(t.Context(), shop.URI, readText("text"), change)
+				// then
+				assert.NoError(t, err)
+				expected := append([]relationRow{{"scio://contexts/bank", uses.Type, "scio://contexts/shop"}}, tc.expected...)
+				assert.Equal(t, expected, mustRelationRows(t, path))
+			})
+		}
+	})
+
+	t.Run("failure keeps the old tags and relations", func(t *testing.T) {
 		// given
 		path := filepath.Join(t.TempDir(), "knowledge.db")
 		idx := mustOpen(t, path)
 		t.Cleanup(func() { _ = idx.Close() })
 		tagged := shop
 		tagged.Tags = []string{"scio://tags/critical"}
+		tagged.Relations = []model.RelationRef{{Type: "scio://relations/uses", Target: "scio://contexts/bank"}}
 		mustAddEntities(t, idx, tagged)
 		ctx, cancel := context.WithCancel(t.Context())
 		change := func([]byte, index.LoadFunc) (index.EntityUpdate, error) {
@@ -603,6 +645,7 @@ func TestUpdateEntity(t *testing.T) {
 		// then
 		assert.Error(t, err)
 		assert.Equal(t, []tagRow{{"scio://contexts/shop", "scio://tags/critical"}}, mustTagRows(t, path))
+		assert.Equal(t, []relationRow{{"scio://contexts/shop", "scio://relations/uses", "scio://contexts/bank"}}, mustRelationRows(t, path))
 	})
 
 	t.Run("failure records nothing", func(t *testing.T) {
@@ -1053,19 +1096,21 @@ func (c *flushOnSecondCheck) Err() error {
 }
 
 func TestRebuild(t *testing.T) {
-	t.Run("replaces the tags with the scanned ones", func(t *testing.T) {
+	t.Run("replaces the tags and relations with the scanned ones", func(t *testing.T) {
 		// given
 		path := filepath.Join(t.TempDir(), "knowledge.db")
 		idx := mustOpen(t, path)
 		t.Cleanup(func() { _ = idx.Close() })
-		shop := storage.EntityFile{URI: mustParseURI(t, "scio://contexts/shop"), Name: "Shop", Tags: []string{"scio://tags/critical"}, Path: "contexts/shop/context.md"}
+		shop := storage.EntityFile{URI: mustParseURI(t, "scio://contexts/shop"), Name: "Shop", Tags: []string{"scio://tags/critical"}, Relations: []model.RelationRef{{Type: "scio://relations/uses", Target: "scio://contexts/bank"}}, Path: "contexts/shop/context.md"}
 		mustAddEntities(t, idx, shop)
 		shop.Tags = []string{"scio://tags/RULE", "scio://tags/rule"}
+		shop.Relations = []model.RelationRef{{Type: "scio://relations/OWNS", Target: "scio://contexts/bank"}, {Type: "scio://relations/owns", Target: "scio://contexts/bank"}}
 		// when
 		_, err := idx.Rebuild(t.Context(), applyNothing, func() ([]storage.EntityFile, error) { return []storage.EntityFile{shop}, nil })
 		// then
 		assert.NoError(t, err)
 		assert.Equal(t, []tagRow{{"scio://contexts/shop", "scio://tags/rule"}}, mustTagRows(t, path))
+		assert.Equal(t, []relationRow{{"scio://contexts/shop", "scio://relations/owns", "scio://contexts/bank"}}, mustRelationRows(t, path))
 	})
 
 	t.Run("replaces the entities with the scanned ones", func(t *testing.T) {
@@ -1291,6 +1336,32 @@ func mustTagRows(t testing.TB, path string) []tagRow {
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("reading the tags: unexpected error: %v", err)
+	}
+	return result
+}
+
+type relationRow struct{ sourceURI, relationURI, targetURI string }
+
+func mustRelationRows(t testing.TB, path string) []relationRow {
+	t.Helper()
+	db := mustOpenDB(t, path)
+
+	rows, err := db.Query("SELECT source_uri, relation_type_uri, target_uri FROM entity_relations ORDER BY source_uri, relation_type_uri, target_uri")
+	if err != nil {
+		t.Fatalf("reading the relations: unexpected error: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var result []relationRow
+	for rows.Next() {
+		var row relationRow
+		if err := rows.Scan(&row.sourceURI, &row.relationURI, &row.targetURI); err != nil {
+			t.Fatalf("reading a relation: unexpected error: %v", err)
+		}
+		result = append(result, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading the relations: unexpected error: %v", err)
 	}
 	return result
 }

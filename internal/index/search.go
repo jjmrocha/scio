@@ -54,17 +54,22 @@ func (i *Index) knowledgeIn(ctx context.Context, scope *uri.URI) ([]FoundEntity,
 		return nil, err
 	}
 
-	rows, err := i.db.QueryContext(ctx, `
+	return i.queryEntities(ctx, `
 SELECT entity_type, uri, name FROM entities
 WHERE `+knowledgeInScope+`
 ORDER BY uri`, scopeURI)
+}
+
+// queryEntities expects a query that selects the type, the address and the name of entities.
+func (i *Index) queryEntities(ctx context.Context, query string, args ...any) ([]FoundEntity, error) {
+	rows, err := i.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the entities to search: %w", err)
 	}
 
 	defer func() { _ = rows.Close() }()
 
-	var entities []FoundEntity
+	entities := []FoundEntity{}
 
 	for rows.Next() {
 		var entity FoundEntity
@@ -209,4 +214,32 @@ ORDER BY uri, searched.key`, scopeURI, string(tagList))
 	}
 
 	return entities, nil
+}
+
+// RelationQuery asks for the entities that have a relation to a target. A nil Scope means everywhere.
+type RelationQuery struct {
+	Relation *uri.URI
+	Target   *uri.URI
+	Scope    *uri.URI
+}
+
+func (i *Index) FindByRelation(ctx context.Context, query RelationQuery) ([]FoundEntity, error) {
+	for _, u := range []*uri.URI{query.Relation, query.Target} {
+		if err := i.checkExists(u); err != nil {
+			return nil, err
+		}
+	}
+
+	scopeURI, err := i.scopeAddress(query.Scope)
+	if err != nil {
+		return nil, err
+	}
+
+	// CROSS JOIN makes SQLite start from the relations. Otherwise it can read every entity.
+	return i.queryEntities(ctx, `
+SELECT entity_type, uri, name
+FROM entity_relations
+CROSS JOIN entities ON uri = source_uri
+WHERE relation_type_uri = ?2 AND target_uri = ?3 AND `+knowledgeInScope+`
+ORDER BY uri`, scopeURI, query.Relation.Raw, query.Target.Raw)
 }

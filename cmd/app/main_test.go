@@ -413,6 +413,25 @@ func TestRun(t *testing.T) {
 		assert.NoError(t, <-done)
 	})
 
+	t.Run("finds entities by a relation from a file and by one that an agent adds", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustWriteFile(t, root, "relations/uses.md", "---\nentity: relation\nschema: 1\nuri: scio://relations/uses\nversion: 1\n---\n")
+		mustWriteFile(t, root, "contexts/bank/context.md", "---\nentity: context\nschema: 1\nuri: scio://contexts/bank\nname: Bank\nversion: 1\n---\n")
+		mustWriteFile(t, root, "contexts/mall/context.md", "---\nentity: context\nschema: 1\nuri: scio://contexts/mall\nname: Mall\nversion: 1\nrelations:\n    - type: scio://relations/uses\n      target: scio://contexts/bank\n---\n")
+		mustWriteFile(t, root, "contexts/shop/context.md", "---\nentity: context\nschema: 1\nuri: scio://contexts/shop\nname: Shop\nversion: 1\n---\n")
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		done := startRun(t.Context(), root, serverTransport)
+		session := mustConnect(t, clientTransport)
+		mustCallTool(t, session, "context_add_relation", map[string]any{"uri": "scio://contexts/shop", "relation": "scio://relations/uses", "target": "scio://contexts/bank"})
+		// when
+		result := mustCallTool(t, session, "find_by_relation", map[string]any{"relation": "scio://relations/uses", "target": "scio://contexts/bank"})
+		// then
+		assert.JSONEq(t, `[{"entity":"context","uri":"scio://contexts/mall","name":"Mall"},{"entity":"context","uri":"scio://contexts/shop","name":"Shop"}]`, result)
+		require.NoError(t, session.Close())
+		assert.NoError(t, <-done)
+	})
+
 	t.Run("finds an entity by a tag from its file and by a tag that an agent adds", func(t *testing.T) {
 		// given
 		root := t.TempDir()
