@@ -117,7 +117,7 @@ func SchemaUnsupported(schema, supported int) *AppError {
 
 func InvalidSourceFormat(source model.Source, expectedFormat string) *AppError {
 	return &AppError{
-		Message:   fmt.Sprintf("%q is not a valid %s source", source.Href, source.Type),
+		Message:   fmt.Sprintf("%q is not a valid %s source: it must be %s", source.Href, source.Type, expectedFormat),
 		ErrorCode: ErrInvalidSourceFormat,
 		Details: map[string]any{
 			detailSourceType:  source.Type,
@@ -138,6 +138,31 @@ func DuplicateSource(conceptURI string, source model.Source) *AppError {
 			detailEntityURI:  conceptURI,
 		},
 		SuggestedAction: "Nothing to do: the source is already on the concept",
+	}
+}
+
+// FailedItem is one wrong item in a list of a create call. URI identifies it, such as the href of a source.
+type FailedItem struct {
+	Type   string `json:"type"`
+	URI    string `json:"uri"`
+	Reason string `json:"reason"`
+}
+
+func BatchValidationFailed(entity *uri.URI, items []FailedItem) *AppError {
+	problem := "1 item is not valid"
+	if len(items) > 1 {
+		problem = fmt.Sprintf("%d items are not valid", len(items))
+	}
+
+	return &AppError{
+		Message:   fmt.Sprintf("%s was not created, because %s", entity.Raw, problem),
+		ErrorCode: ErrBatchValidationFailed,
+		Details: map[string]any{
+			"failed_items":  items,
+			detailEntityURI: entity.Raw,
+		},
+		SuggestedAction: "Fix the items in failed_items, then retry",
+		Recoverable:     true,
 	}
 }
 

@@ -102,6 +102,18 @@ func TestConstructors(t *testing.T) {
 			},
 		},
 		{
+			name: "invalid items in a create call",
+			build: func(t testing.TB) *outputs.AppError {
+				return outputs.BatchValidationFailed(mustParseURI(t, "scio://contexts/shop"), []outputs.FailedItem{{Type: "source", URI: "/etc/hosts", Reason: "not relative"}})
+			},
+			expectedCode: outputs.ErrBatchValidationFailed,
+			expectedDetails: map[string]any{
+				"failed_items": []outputs.FailedItem{{Type: "source", URI: "/etc/hosts", Reason: "not relative"}},
+				"entity_uri":   "scio://contexts/shop",
+			},
+			expectedRecoverable: true,
+		},
+		{
 			name: "source with a bad format",
 			build: func(testing.TB) *outputs.AppError {
 				return outputs.InvalidSourceFormat(model.Source{Type: "url", Href: "example.com"}, "a full address")
@@ -271,6 +283,30 @@ func TestConstructors(t *testing.T) {
 			assert.NotEmpty(t, result.Message)
 			assert.NotEmpty(t, result.SuggestedAction)
 			assert.Equal(t, tc.expectedRecoverable, result.Recoverable)
+		})
+	}
+}
+
+func TestBatchValidationFailed(t *testing.T) {
+	item := outputs.FailedItem{Type: "source", URI: "/etc/hosts", Reason: "not relative"}
+
+	tests := []struct {
+		name     string
+		items    []outputs.FailedItem
+		expected string
+	}{
+		{name: "one item", items: []outputs.FailedItem{item}, expected: "scio://contexts/shop was not created, because 1 item is not valid"},
+		{name: "two items", items: []outputs.FailedItem{item, item}, expected: "scio://contexts/shop was not created, because 2 items are not valid"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// given
+			entity := mustParseURI(t, "scio://contexts/shop")
+			// when
+			result := outputs.BatchValidationFailed(entity, tc.items)
+			// then
+			assert.Equal(t, tc.expected, result.Message)
 		})
 	}
 }

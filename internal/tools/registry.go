@@ -164,6 +164,7 @@ var conceptCreateTool = &mcp.Tool{
 	Title: "Create Concept",
 	Description: "Creates a concept inside an existing domain. " +
 		"The uri is its permanent address, such as scio://contexts/ecommerce/domains/business-rules/concepts/discount-calculation. " +
+		"When a source is not valid, nothing is created, and the error lists every item to fix. " +
 		"Returns the created concept as Markdown with a YAML header.",
 	Annotations: &mcp.ToolAnnotations{
 		DestructiveHint: new(false),
@@ -175,6 +176,11 @@ type entityCreateInput struct {
 	URI         string `json:"uri" jsonschema:"the permanent address of the new entity"`
 	Name        string `json:"name" jsonschema:"the display name, one line of at most 200 characters"`
 	Description string `json:"description" jsonschema:"what the entity covers, in Markdown"`
+}
+
+type conceptCreateInput struct {
+	entityCreateInput
+	Sources []sourceInput `json:"sources,omitempty" jsonschema:"the files and web pages that support the concept"`
 }
 
 func (h *handlers) contextCreate(ctx context.Context, _ *mcp.CallToolRequest, in entityCreateInput) (*mcp.CallToolResult, any, error) {
@@ -245,7 +251,7 @@ func (h *handlers) domainCreate(ctx context.Context, _ *mcp.CallToolRequest, in 
 	return h.createEntity(ctx, u, in.Name, content)
 }
 
-func (h *handlers) conceptCreate(ctx context.Context, _ *mcp.CallToolRequest, in entityCreateInput) (*mcp.CallToolResult, any, error) {
+func (h *handlers) conceptCreate(ctx context.Context, _ *mcp.CallToolRequest, in conceptCreateInput) (*mcp.CallToolResult, any, error) {
 	u, err := parseAddress(in.URI, conceptAddress)
 	if err != nil {
 		return nil, nil, err
@@ -260,6 +266,11 @@ func (h *handlers) conceptCreate(ctx context.Context, _ *mcp.CallToolRequest, in
 		return nil, nil, err
 	}
 
+	sources, failed := parseSources(in.Sources)
+	if len(failed) > 0 {
+		return nil, nil, outputs.BatchValidationFailed(u, failed)
+	}
+
 	timestamp := h.timestamp()
 
 	content, err := model.EncodeConcept(&model.Concept{
@@ -270,6 +281,7 @@ func (h *handlers) conceptCreate(ctx context.Context, _ *mcp.CallToolRequest, in
 		Version:    firstVersion,
 		Created:    timestamp,
 		LastUpdate: timestamp,
+		Sources:    sources,
 		Body:       body,
 	})
 	if err != nil {

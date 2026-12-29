@@ -205,6 +205,136 @@ func TestConceptAddSource(t *testing.T) {
 	})
 }
 
+func TestConceptCreateWithSources(t *testing.T) {
+	t.Run("creates the concept with its sources in order", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			sources  any
+			expected string
+		}{
+			{name: "null", sources: nil, expected: "sources: []\n"},
+			{name: "empty list", sources: []any{}, expected: "sources: []\n"},
+			{
+				name:     "file and url, uppercase type",
+				sources:  []any{sourceItem("FILE", "src/pricing/discount.go"), sourceItem("url", "https://example.com/policy")},
+				expected: "sources:\n" + fileSource + urlSource,
+			},
+			{
+				name:     "same href with another type or case is another source",
+				sources:  []any{sourceItem("file", "docs/a.md"), sourceItem("file", "docs/A.md")},
+				expected: "sources:\n    - type: file\n      href: docs/a.md\n    - type: file\n      href: docs/A.md\n",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				server := mustPricingServer(t)
+				before := server.wakeCount.Load()
+				arguments := entityArguments(discountURI, "Discount")
+				arguments["sources"] = tc.sources
+				// when
+				result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "concept_create", Arguments: arguments})
+				// then
+				require.NoError(t, err)
+				require.False(t, result.IsError, mustResultText(t, result))
+				assert.Contains(t, mustResultText(t, result), "\nversion: 1\n")
+				assert.Contains(t, mustResultText(t, result), "\nrelations: []\n"+tc.expected+"\n---\n")
+				assert.Equal(t, mustResultText(t, result), mustReadText(t, server, discountURI))
+				assert.Equal(t, before+1, server.wakeCount.Load())
+			})
+		}
+	})
+
+	t.Run("reports every wrong source and creates nothing", func(t *testing.T) {
+		// given
+		server := mustPricingServer(t)
+		before := server.wakeCount.Load()
+		long := strings.Repeat("é", 2049)
+		arguments := entityArguments(discountURI, "Discount")
+		arguments["sources"] = []any{
+			sourceItem("file", "docs/a.md"),
+			sourceItem("page", "docs/b.md"),
+			sourceItem("url", "example.com"),
+			sourceItem("file", "/etc/hosts"),
+			sourceItem("file", " "),
+			sourceItem("file", long),
+			sourceItem("File", "docs/a.md"),
+		}
+		// when
+		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "concept_create", Arguments: arguments})
+		// then
+		require.NoError(t, err)
+		assert.True(t, result.IsError)
+		toolErr := mustToolError(t, result)
+		assert.Equal(t, "BATCH_VALIDATION_FAILED", toolErr.ErrorCode)
+		item := func(href, reason string) any { return map[string]any{"type": "source", "uri": href, "reason": reason} }
+		assert.Equal(t, map[string]any{
+			"entity_uri": discountURI,
+			"failed_items": []any{
+				item("docs/b.md", "invalid type: must be file or url"),
+				item("example.com", `"example.com" is not a valid url source: it must be a full address that starts with http:// or https://`),
+				item("/etc/hosts", `"/etc/hosts" is not a valid file source: it must be a relative path, such as docs/architecture.md`),
+				item(" ", "invalid href: must not be blank"),
+				item(strings.Repeat("é", 100)+"...", "invalid href: must be at most 2048 characters"),
+				item("docs/a.md", "the list has this source more than once"),
+			},
+		}, toolErr.Details)
+		assert.JSONEq(t, `[]`, mustReadText(t, server, "scio://contexts/shop/domains/pricing/concepts"))
+		assert.Equal(t, before, server.wakeCount.Load())
+	})
+
+	t.Run("wrong name is reported before the sources", func(t *testing.T) {
+		// given
+		server := mustPricingServer(t)
+		arguments := entityArguments(discountURI, " ")
+		arguments["sources"] = []any{sourceItem("page", "docs/b.md")}
+		// when
+		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "concept_create", Arguments: arguments})
+		// then
+		require.NoError(t, err)
+		assert.True(t, result.IsError)
+		assert.Equal(t, "VALIDATION_FAILED", mustToolError(t, result).ErrorCode)
+	})
+
+	t.Run("source without an href", func(t *testing.T) {
+		// given
+		server := mustPricingServer(t)
+		arguments := entityArguments(discountURI, "Discount")
+		arguments["sources"] = []any{map[string]any{"type": "file"}}
+		// when
+		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "concept_create", Arguments: arguments})
+		// then
+		require.NoError(t, err)
+		assert.True(t, result.IsError)
+		assert.Contains(t, mustResultText(t, result), `missing properties: ["href"]`)
+	})
+
+	t.Run("source from the create call can be removed", func(t *testing.T) {
+		// given
+		server := mustPricingServer(t)
+		arguments := entityArguments(discountURI, "Discount")
+		arguments["sources"] = []any{sourceItem("file", "docs/a.md"), sourceItem("file", "docs/b.md")}
+		mustCallTool(t, server, "concept_create", arguments)
+		// when
+		mustCallTool(t, server, "concept_remove_source", map[string]any{"uri": discountURI, "type": "file", "href": "docs/a.md", "expected_version": 1})
+		// then
+		assert.Equal(t, []model.Source{{Type: "file", Href: "docs/b.md"}}, mustReadSources(t, server))
+	})
+}
+
+func sourceItem(sourceType, href string) map[string]any {
+	return map[string]any{"type": sourceType, "href": href}
+}
+
+func mustPricingServer(t testing.TB) *testServer {
+	t.Helper()
+	server := mustServer(t, mustIndex(t))
+	mustCallTool(t, server, "context_create", entityArguments("scio://contexts/shop", "Shop"))
+	mustCallTool(t, server, "domain_create", entityArguments("scio://contexts/shop/domains/pricing", "Pricing"))
+	return server
+}
+
 func TestConceptRemoveSource(t *testing.T) {
 	t.Run("removes the source and changes nothing else", func(t *testing.T) {
 		tests := []struct {

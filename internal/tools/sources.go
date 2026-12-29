@@ -3,12 +3,14 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/jjmrocha/go-algo/sets"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/jjmrocha/scio/internal/index"
@@ -156,6 +158,61 @@ func actionResult(u *uri.URI, version int, action string) (*mcp.CallToolResult, 
 	}
 
 	return textResult(string(data)), nil, nil
+}
+
+type sourceInput struct {
+	Type string `json:"type" jsonschema:"file for a file path, url for a web address"`
+	Href string `json:"href" jsonschema:"for file, a path relative to the knowledge store root, such as docs/architecture.md; for url, a full address that starts with http:// or https://"`
+}
+
+// parseSources returns the valid sources in order, and one failed item for each other one.
+func parseSources(inputs []sourceInput) ([]model.Source, []outputs.FailedItem) {
+	var sources []model.Source
+	var failed []outputs.FailedItem
+
+	seen := sets.New[model.Source]()
+
+	for _, in := range inputs {
+		source, err := parseSource(in.Type, in.Href)
+		if err == nil {
+			err = checkHref(source)
+		}
+
+		if err == nil && seen.Contains(source) {
+			err = errRepeatedSource
+		}
+
+		if err != nil {
+			failed = append(failed, outputs.FailedItem{Type: "source", URI: shortHref(in.Href), Reason: failureReason(err)})
+			continue
+		}
+
+		seen.Add(source)
+		sources = append(sources, source)
+	}
+
+	return sources, failed
+}
+
+var errRepeatedSource = errors.New("the list has this source more than once")
+
+const shortHrefChars = 100
+
+// shortHref keeps an href that is too long from filling the error result.
+func shortHref(href string) string {
+	if utf8.RuneCountInString(href) <= maxHrefChars {
+		return href
+	}
+
+	return string([]rune(href)[:shortHrefChars]) + "..."
+}
+
+func failureReason(err error) string {
+	if appErr, ok := errors.AsType[*outputs.AppError](err); ok {
+		return appErr.Message
+	}
+
+	return err.Error()
 }
 
 func parseSource(sourceType, href string) (model.Source, error) {
