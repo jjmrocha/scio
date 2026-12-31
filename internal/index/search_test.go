@@ -167,7 +167,7 @@ func TestFindByTag(t *testing.T) {
 		// given
 		idx := mustLinkedIndex(t, files)
 		unknown := mustParseURI(t, "scio://tags/unknown")
-		require.NoError(t, idx.CreateEntity(t.Context(), unknown, "", []byte("Now known.\n")))
+		require.NoError(t, idx.CreateEntity(t.Context(), unknown, index.EntityState{Content: []byte("Now known.\n")}, nil, nil))
 		// when
 		result, err := idx.FindByTag(t.Context(), []*uri.URI{unknown}, false, nil)
 		// then
@@ -269,7 +269,7 @@ func TestFindByRelation(t *testing.T) {
 		// given
 		idx := mustLinkedIndex(t, files)
 		unknown := mustParseURI(t, "scio://contexts/unknown")
-		require.NoError(t, idx.CreateEntity(t.Context(), unknown, "Now Known", []byte("Now known.\n")))
+		require.NoError(t, idx.CreateEntity(t.Context(), unknown, index.EntityState{Name: "Now Known", Content: []byte("Now known.\n")}, nil, nil))
 		// when
 		result, err := idx.FindByRelation(t.Context(), index.RelationQuery{Relation: mustParseURI(t, uses), Target: unknown})
 		// then

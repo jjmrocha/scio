@@ -42,7 +42,7 @@ func (e *AppError) Error() string {
 
 func InvalidURIFormat(value, expectedPattern string) *AppError {
 	return &AppError{
-		Message:   fmt.Sprintf("%q is not a valid address", value),
+		Message:   fmt.Sprintf("%q is not a valid address: it must match %s", value, expectedPattern),
 		ErrorCode: ErrInvalidURIFormat,
 		Details: map[string]any{
 			detailURI:          value,

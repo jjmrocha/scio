@@ -210,6 +210,166 @@ func TestAddTag(t *testing.T) {
 	})
 }
 
+func TestCreateWithTags(t *testing.T) {
+	for _, tc := range tagCases() {
+		t.Run(tc.entityType, func(t *testing.T) {
+			tool := tc.entityType + "_create"
+
+			t.Run("creates the entity with its tags in order", func(t *testing.T) {
+				tests := []struct {
+					name     string
+					tags     []string
+					expected string
+				}{
+					{name: "null", expected: "tags: []\n"},
+					{name: "empty list", tags: []string{}, expected: "tags: []\n"},
+					{name: "two tags, one in uppercase", tags: []string{"scio://tags/open", "scio://tags/CRITICAL"}, expected: "tags:\n    - scio://tags/open\n    - scio://tags/critical\n"},
+				}
+
+				for _, create := range tests {
+					t.Run(create.name, func(t *testing.T) {
+						// given
+						server := mustEmptyTagServer(t, tc)
+						arguments := entityArguments(tc.address, "The Name")
+						arguments["tags"] = create.tags
+						// when
+						result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: arguments})
+						// then
+						require.NoError(t, err)
+						require.False(t, result.IsError, mustResultText(t, result))
+						assert.Contains(t, mustResultText(t, result), "\nversion: 1\n")
+						assert.Contains(t, mustResultText(t, result), "\n"+create.expected+"relations: []\n")
+						assert.Equal(t, mustResultText(t, result), mustReadText(t, server, tc.address))
+						assert.Equal(t, int32(1), server.wakeCount.Load())
+					})
+				}
+			})
+
+			t.Run("new entity is found by its tag", func(t *testing.T) {
+				// given
+				server := mustEmptyTagServer(t, tc)
+				arguments := entityArguments(tc.address, "The Name")
+				arguments["tags"] = []string{"scio://tags/critical"}
+				mustCallTool(t, server, tool, arguments)
+				// when
+				result := mustCallTool(t, server, "find_by_tag", map[string]any{"tags": []string{"scio://tags/critical"}})
+				// then
+				assert.JSONEq(t, `[{"entity":"`+tc.entityType+`","uri":"`+tc.address+`","name":"The Name","matched_tags":["scio://tags/critical"]}]`, result)
+			})
+
+			t.Run("reports every wrong tag and creates nothing", func(t *testing.T) {
+				// given
+				server := mustEmptyTagServer(t, tc)
+				arguments := entityArguments(tc.address, "The Name")
+				arguments["tags"] = []string{
+					"scio://tags/critical", "critical", "scio://relations/implements", "scio://tags/unknown", "scio://contexts/bank/tags/critical",
+					"scio://tags/restricted", "scio://tags/newer", "scio://tags/Critical",
+				}
+				// when
+				result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: arguments})
+				// then
+				require.NoError(t, err)
+				assert.True(t, result.IsError)
+				toolErr := mustToolError(t, result)
+				assert.Equal(t, "BATCH_VALIDATION_FAILED", toolErr.ErrorCode)
+				assert.Equal(t, map[string]any{
+					"entity_uri": tc.address,
+					"failed_items": []any{
+						failedItem("tag", "critical", `"critical" is not a valid address: it must match `+tagPattern),
+						failedItem("tag", "scio://relations/implements", `"scio://relations/implements" is not a valid address: it must match `+tagPattern),
+						failedItem("tag", "scio://tags/unknown", "the tag scio://tags/unknown does not exist"),
+						failedItem("tag", "scio://contexts/bank/tags/critical", "scio://contexts/bank/tags/critical belongs to another context than "+tc.address),
+						failedItem("tag", "scio://tags/restricted", "the tag scio://tags/restricted cannot be used on a "+tc.entityType),
+						failedItem("tag", "scio://tags/newer", "the file has schema 2, but the server supports only schema 1"),
+						failedItem("tag", "scio://tags/Critical", "the list has this tag more than once"),
+					},
+				}, toolErr.Details)
+				assert.Equal(t, int32(0), server.wakeCount.Load())
+				assert.JSONEq(t, `[]`, mustCallTool(t, server, "find_by_name", map[string]any{"query": "The Name"}))
+			})
+
+			t.Run("taken address is reported before a wrong tag", func(t *testing.T) {
+				// given
+				server := mustEmptyTagServer(t, tc)
+				arguments := entityArguments(tc.address, "The Name")
+				mustCallTool(t, server, tool, arguments)
+				arguments["tags"] = []string{"scio://tags/unknown"}
+				// when
+				result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: arguments})
+				// then
+				require.NoError(t, err)
+				assert.True(t, result.IsError)
+				assert.Equal(t, "ALREADY_EXISTS", mustToolError(t, result).ErrorCode)
+			})
+		})
+	}
+
+	t.Run("tag of the same context", func(t *testing.T) {
+		// given
+		server := mustEmptyTagServer(t, tagCases()[2])
+		arguments := entityArguments(discountURI, "Discount")
+		arguments["tags"] = []string{"scio://contexts/shop/tags/critical"}
+		// when
+		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "concept_create", Arguments: arguments})
+		// then
+		require.NoError(t, err)
+		require.False(t, result.IsError, mustResultText(t, result))
+		assert.Contains(t, mustResultText(t, result), "\ntags:\n    - scio://contexts/shop/tags/critical\n")
+	})
+
+	t.Run("wrong tags and sources are in one error, tags first", func(t *testing.T) {
+		// given
+		server := mustEmptyTagServer(t, tagCases()[2])
+		arguments := entityArguments(discountURI, "Discount")
+		arguments["sources"] = []any{sourceItem("page", "docs/b.md")}
+		arguments["tags"] = []string{"scio://tags/unknown"}
+		// when
+		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "concept_create", Arguments: arguments})
+		// then
+		require.NoError(t, err)
+		assert.True(t, result.IsError)
+		assert.Equal(t, []any{
+			failedItem("tag", "scio://tags/unknown", "the tag scio://tags/unknown does not exist"),
+			failedItem("source", "docs/b.md", "invalid type: must be file or url"),
+		}, mustToolError(t, result).Details["failed_items"])
+	})
+
+	t.Run("missing parent is reported before wrong items", func(t *testing.T) {
+		// given
+		server := mustServer(t, mustIndex(t))
+		arguments := entityArguments(discountURI, "Discount")
+		arguments["sources"] = []any{sourceItem("page", "docs/b.md")}
+		arguments["tags"] = []string{"scio://tags/unknown"}
+		// when
+		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "concept_create", Arguments: arguments})
+		// then
+		require.NoError(t, err)
+		assert.True(t, result.IsError)
+		assert.Equal(t, "PARENT_NOT_FOUND", mustToolError(t, result).ErrorCode)
+	})
+
+	t.Run("tag with a broken header", func(t *testing.T) {
+		// given
+		idx := mustIndex(t)
+		server := mustServer(t, idx)
+		mustAddTagFiles(t, idx, server, map[string]string{"scio://tags/critical": "just text\n"})
+		arguments := entityArguments("scio://contexts/shop", "Shop")
+		arguments["tags"] = []string{"scio://tags/critical"}
+		// when
+		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "context_create", Arguments: arguments})
+		// then
+		require.NoError(t, err)
+		assert.True(t, result.IsError)
+		assert.Contains(t, mustResultText(t, result), "failed to parse tag file")
+		assert.NotContains(t, mustResultText(t, result), "BATCH_VALIDATION_FAILED")
+		assert.Equal(t, int32(0), server.wakeCount.Load())
+	})
+}
+
+func failedItem(itemType, address, reason string) any {
+	return map[string]any{"type": itemType, "uri": address, "reason": reason}
+}
+
 func TestRemoveTag(t *testing.T) {
 	for _, tc := range tagCases() {
 		t.Run(tc.entityType, func(t *testing.T) {
@@ -401,8 +561,13 @@ func mustTagServer(t testing.TB, address, file, entityType string) *testServer {
 	server := mustServer(t, idx)
 	mustAddFile(t, idx, server, address, file)
 
+	mustAddTagFiles(t, idx, server, tagFiles(entityType))
+	return server
+}
+
+func tagFiles(entityType string) map[string]string {
 	restricted := strings.Trim(fmt.Sprint(otherTypes(entityType)), "[]")
-	tags := map[string]string{
+	return map[string]string{
 		"scio://tags/critical":               tagFile("scio://tags/critical", 1, entityType),
 		"scio://contexts/shop/tags/critical": tagFile("scio://contexts/shop/tags/critical", 1, entityType),
 		"scio://contexts/bank/tags/critical": tagFile("scio://contexts/bank/tags/critical", 1, entityType),
@@ -411,7 +576,21 @@ func mustTagServer(t testing.TB, address, file, entityType string) *testServer {
 		"scio://tags/newer":                  tagFile("scio://tags/newer", 2, entityType),
 		"scio://tags/restricted":             tagFile("scio://tags/restricted", 1, strings.ReplaceAll(restricted, " ", ", ")),
 	}
-	mustAddTagFiles(t, idx, server, tags)
+}
+
+// mustEmptyTagServer has the tags of mustTagServer and the parents of the entity, but not the entity.
+func mustEmptyTagServer(t testing.TB, tc tagCase) *testServer {
+	t.Helper()
+	idx := mustIndex(t)
+	server := mustServer(t, idx)
+	files := tagFiles(tc.entityType)
+	if tc.entityType != "context" {
+		files["scio://contexts/shop"] = "---\nentity: context\n---\n"
+	}
+	if tc.entityType == "concept" {
+		files["scio://contexts/shop/domains/pricing"] = "---\nentity: domain\n---\n"
+	}
+	mustAddTagFiles(t, idx, server, files)
 	return server
 }
 

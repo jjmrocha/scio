@@ -233,6 +233,92 @@ func mustEntityRows(t testing.TB, path string) []entityRow {
 }
 
 func TestCreateEntity(t *testing.T) {
+	t.Run("records the tags and relations", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		u := mustParseURI(t, "scio://contexts/shop")
+		state := index.EntityState{
+			Name: "Shop", Tags: []string{"scio://tags/critical", "scio://tags/rule"},
+			Relations: []model.RelationRef{{Type: "scio://relations/uses", Target: "scio://contexts/bank"}}, Content: []byte("Shop.\n"),
+		}
+		// when
+		err := idx.CreateEntity(t.Context(), u, state, nil, nil)
+		// then
+		assert.NoError(t, err)
+		assert.Equal(t, []tagRow{{"scio://contexts/shop", "scio://tags/critical"}, {"scio://contexts/shop", "scio://tags/rule"}}, mustTagRows(t, path))
+		assert.Equal(t, []relationRow{{"scio://contexts/shop", "scio://relations/uses", "scio://contexts/bank"}}, mustRelationRows(t, path))
+	})
+
+	t.Run("check loads other entities", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddEntities(t, idx,
+			storage.EntityFile{URI: mustParseURI(t, "scio://tags/critical"), Path: "tags/critical.md"},
+			storage.EntityFile{URI: mustParseURI(t, "scio://tags/rule"), Path: "tags/rule.md"},
+		)
+		mustAddPendingWrite(t, path, "scio://tags/rule", "pending tag")
+		addresses := mustParseURIs(t, []string{"scio://tags/critical", "scio://tags/rule", "scio://tags/unknown", "scio://contexts/shop"})
+		var loaded []string
+		var loadErrs []error
+		check := func(load index.LoadFunc) error {
+			for _, u := range addresses {
+				content, err := load(u)
+				loaded = append(loaded, string(content))
+				loadErrs = append(loadErrs, err)
+			}
+			return nil
+		}
+		// when
+		err := idx.CreateEntity(t.Context(), mustParseURI(t, "scio://contexts/shop"), index.EntityState{Name: "Shop"}, readText("from the file"), check)
+		// then
+		assert.NoError(t, err)
+		assert.Equal(t, []string{"from the file", "pending tag", "", ""}, loaded)
+		assert.Equal(t, []error{nil, nil, index.ErrNotFound, index.ErrNotFound}, loadErrs)
+	})
+
+	t.Run("check runs last, and nothing is recorded when it fails", func(t *testing.T) {
+		errCheck := errors.New("check failed")
+
+		tests := []struct {
+			name           string
+			rawURI         string
+			expected       error
+			expectedChecks int
+		}{
+			{name: "address already taken", rawURI: "scio://contexts/bank", expected: index.ErrAlreadyExists},
+			{name: "missing parent", rawURI: "scio://contexts/shop/domains/rules", expected: index.ErrParentNotFound},
+			{name: "failed check", rawURI: "scio://contexts/shop", expected: errCheck, expectedChecks: 1},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				path := filepath.Join(t.TempDir(), "knowledge.db")
+				idx := mustOpen(t, path)
+				t.Cleanup(func() { _ = idx.Close() })
+				mustAddEntities(t, idx, storage.EntityFile{URI: mustParseURI(t, "scio://contexts/bank"), Name: "Bank", Path: "contexts/bank/context.md"})
+				state := index.EntityState{Name: "New", Tags: []string{"scio://tags/critical"}, Content: []byte("New.\n")}
+				checks := 0
+				check := func(index.LoadFunc) error {
+					checks++
+					return errCheck
+				}
+				// when
+				err := idx.CreateEntity(t.Context(), mustParseURI(t, tc.rawURI), state, readText("text"), check)
+				// then
+				assert.ErrorIs(t, err, tc.expected)
+				assert.Equal(t, tc.expectedChecks, checks)
+				assert.Equal(t, 1, mustCountRows(t, path, "entities"))
+				assert.Empty(t, mustTagRows(t, path))
+				assert.Empty(t, mustOutboxRows(t, path))
+			})
+		}
+	})
+
 	t.Run("records the entity and queues its file", func(t *testing.T) {
 		tests := []struct {
 			name           string
@@ -273,7 +359,7 @@ func TestCreateEntity(t *testing.T) {
 				t.Cleanup(func() { _ = idx.Close() })
 				u := mustParseURI(t, tc.rawURI)
 				// when
-				err := idx.CreateEntity(t.Context(), u, tc.entityName, []byte("Critical things.\n"))
+				err := idx.CreateEntity(t.Context(), u, index.EntityState{Name: tc.entityName, Content: []byte("Critical things.\n")}, nil, nil)
 				// then
 				assert.NoError(t, err)
 				assert.Equal(t, []entityRow{tc.expectedEntity}, mustEntityRows(t, path))
@@ -311,7 +397,7 @@ func TestCreateEntity(t *testing.T) {
 				mustAddEntities(t, idx, tc.parent)
 				u := mustParseURI(t, tc.childURI)
 				// when
-				err := idx.CreateEntity(t.Context(), u, "Child", []byte("Child things.\n"))
+				err := idx.CreateEntity(t.Context(), u, index.EntityState{Name: "Child", Content: []byte("Child things.\n")}, nil, nil)
 				// then
 				assert.NoError(t, err)
 				assert.Len(t, mustEntityRows(t, path), 2)
@@ -327,10 +413,10 @@ func TestCreateEntity(t *testing.T) {
 		t.Cleanup(func() { _ = idx.Close() })
 		mustAddEntities(t, idx, storage.EntityFile{URI: mustParseURI(t, "scio://contexts/shop"), Name: "Shop", Path: "contexts/shop/context.md"})
 		domain := mustParseURI(t, "scio://contexts/shop/domains/pricing")
-		require.NoError(t, idx.CreateEntity(t.Context(), domain, "Pricing", []byte("Prices.\n")))
+		require.NoError(t, idx.CreateEntity(t.Context(), domain, index.EntityState{Name: "Pricing", Content: []byte("Prices.\n")}, nil, nil))
 		u := mustParseURI(t, "scio://contexts/shop/domains/pricing/concepts/discount")
 		// when
-		err := idx.CreateEntity(t.Context(), u, "Discount", []byte("Discounts.\n"))
+		err := idx.CreateEntity(t.Context(), u, index.EntityState{Name: "Discount", Content: []byte("Discounts.\n")}, nil, nil)
 		// then
 		assert.NoError(t, err)
 		expected := []string{"scio://contexts/shop/domains/pricing", "scio://contexts/shop/domains/pricing/concepts/discount"}
@@ -363,7 +449,7 @@ func TestCreateEntity(t *testing.T) {
 				mustAddEntities(t, idx, tc.existing...)
 				u := mustParseURI(t, tc.childURI)
 				// when
-				err := idx.CreateEntity(t.Context(), u, "Child", []byte("Child things.\n"))
+				err := idx.CreateEntity(t.Context(), u, index.EntityState{Name: "Child", Content: []byte("Child things.\n")}, nil, nil)
 				// then
 				assert.ErrorIs(t, err, index.ErrParentNotFound)
 				assert.Len(t, mustEntityRows(t, path), len(tc.existing))
@@ -382,7 +468,7 @@ func TestCreateEntity(t *testing.T) {
 		})
 		u := mustParseURI(t, "scio://contexts/shop/domains/pricing")
 		// when
-		err := idx.CreateEntity(t.Context(), u, "Pricing", []byte("Prices.\n"))
+		err := idx.CreateEntity(t.Context(), u, index.EntityState{Name: "Pricing", Content: []byte("Prices.\n")}, nil, nil)
 		// then
 		assert.ErrorIs(t, err, index.ErrAlreadyExists)
 		assert.Empty(t, mustOutboxRows(t, path))
@@ -396,7 +482,7 @@ func TestCreateEntity(t *testing.T) {
 		mustAddEntities(t, idx, storage.EntityFile{URI: mustParseURI(t, "scio://tags/critical"), Path: "tags/critical.md"})
 		u := mustParseURI(t, "scio://tags/critical")
 		// when
-		err := idx.CreateEntity(t.Context(), u, "", []byte("Critical things.\n"))
+		err := idx.CreateEntity(t.Context(), u, index.EntityState{Content: []byte("Critical things.\n")}, nil, nil)
 		// then
 		assert.ErrorIs(t, err, index.ErrAlreadyExists)
 		expected := []entityRow{{uri: "scio://tags/critical", entityType: "tag", path: "tags/critical.md"}}
@@ -412,7 +498,7 @@ func TestCreateEntity(t *testing.T) {
 		mustAddPendingDelete(t, path, "scio://tags/critical")
 		u := mustParseURI(t, "scio://tags/critical")
 		// when
-		err := idx.CreateEntity(t.Context(), u, "", []byte("Critical things.\n"))
+		err := idx.CreateEntity(t.Context(), u, index.EntityState{Content: []byte("Critical things.\n")}, nil, nil)
 		// then
 		assert.NoError(t, err)
 		expected := []outboxRow{{
@@ -431,7 +517,7 @@ func TestCreateEntity(t *testing.T) {
 		cancel()
 		u := mustParseURI(t, "scio://tags/critical")
 		// when
-		err := idx.CreateEntity(ctx, u, "", []byte("Critical things.\n"))
+		err := idx.CreateEntity(ctx, u, index.EntityState{Content: []byte("Critical things.\n")}, nil, nil)
 		// then
 		assert.ErrorIs(t, err, context.Canceled)
 		assert.Empty(t, mustEntityRows(t, path))
@@ -444,7 +530,7 @@ func TestCreateEntity(t *testing.T) {
 		require.NoError(t, idx.Close())
 		u := mustParseURI(t, "scio://tags/critical")
 		// when
-		err := idx.CreateEntity(t.Context(), u, "", []byte("Critical things.\n"))
+		err := idx.CreateEntity(t.Context(), u, index.EntityState{Content: []byte("Critical things.\n")}, nil, nil)
 		// then
 		assert.ErrorContains(t, err, "database is closed")
 	})
@@ -457,9 +543,9 @@ func TestCreateEntity(t *testing.T) {
 		second := mustOpen(t, path)
 		t.Cleanup(func() { _ = second.Close() })
 		u := mustParseURI(t, "scio://tags/critical")
-		require.NoError(t, first.CreateEntity(t.Context(), u, "", []byte("First.\n")))
+		require.NoError(t, first.CreateEntity(t.Context(), u, index.EntityState{Content: []byte("First.\n")}, nil, nil))
 		// when
-		err := second.CreateEntity(t.Context(), u, "", []byte("Second.\n"))
+		err := second.CreateEntity(t.Context(), u, index.EntityState{Content: []byte("Second.\n")}, nil, nil)
 		// then
 		assert.ErrorIs(t, err, index.ErrAlreadyExists)
 		expected := []outboxRow{{
@@ -532,9 +618,9 @@ func TestUpdateEntity(t *testing.T) {
 					mustAddPendingWrite(t, path, "scio://contexts/shop", tc.pending)
 				}
 				var received string
-				change := func(current []byte, _ index.LoadFunc) (index.EntityUpdate, error) {
+				change := func(current []byte, _ index.LoadFunc) (index.EntityState, error) {
 					received = string(current)
-					return index.EntityUpdate{Name: tc.newName, Content: []byte("new content")}, nil
+					return index.EntityState{Name: tc.newName, Content: []byte("new content")}, nil
 				}
 				// when
 				err := idx.UpdateEntity(t.Context(), shop.URI, readText("from the file"), change)
@@ -573,8 +659,8 @@ func TestUpdateEntity(t *testing.T) {
 				tagged.Tags = []string{"scio://tags/critical", "scio://tags/rule"}
 				bank := storage.EntityFile{URI: mustParseURI(t, "scio://contexts/bank"), Name: "Bank", Tags: []string{"scio://tags/critical"}, Path: "contexts/bank/context.md"}
 				mustAddEntities(t, idx, tagged, bank)
-				change := func([]byte, index.LoadFunc) (index.EntityUpdate, error) {
-					return index.EntityUpdate{Name: "Shop", Tags: tc.tags, Content: []byte("new")}, nil
+				change := func([]byte, index.LoadFunc) (index.EntityState, error) {
+					return index.EntityState{Name: "Shop", Tags: tc.tags, Content: []byte("new")}, nil
 				}
 				// when
 				err := idx.UpdateEntity(t.Context(), shop.URI, readText("text"), change)
@@ -613,8 +699,8 @@ func TestUpdateEntity(t *testing.T) {
 				related.Relations = []model.RelationRef{uses, owns}
 				bank := storage.EntityFile{URI: mustParseURI(t, "scio://contexts/bank"), Name: "Bank", Relations: []model.RelationRef{{Type: uses.Type, Target: "scio://contexts/shop"}}, Path: "contexts/bank/context.md"}
 				mustAddEntities(t, idx, related, bank)
-				change := func([]byte, index.LoadFunc) (index.EntityUpdate, error) {
-					return index.EntityUpdate{Name: "Shop", Relations: tc.relations, Content: []byte("new")}, nil
+				change := func([]byte, index.LoadFunc) (index.EntityState, error) {
+					return index.EntityState{Name: "Shop", Relations: tc.relations, Content: []byte("new")}, nil
 				}
 				// when
 				err := idx.UpdateEntity(t.Context(), shop.URI, readText("text"), change)
@@ -636,9 +722,9 @@ func TestUpdateEntity(t *testing.T) {
 		tagged.Relations = []model.RelationRef{{Type: "scio://relations/uses", Target: "scio://contexts/bank"}}
 		mustAddEntities(t, idx, tagged)
 		ctx, cancel := context.WithCancel(t.Context())
-		change := func([]byte, index.LoadFunc) (index.EntityUpdate, error) {
+		change := func([]byte, index.LoadFunc) (index.EntityState, error) {
 			cancel()
-			return index.EntityUpdate{Name: "Shop", Content: []byte("new")}, nil
+			return index.EntityState{Name: "Shop", Content: []byte("new")}, nil
 		}
 		// when
 		err := idx.UpdateEntity(ctx, shop.URI, readText("text"), change)
@@ -656,15 +742,15 @@ func TestUpdateEntity(t *testing.T) {
 			name     string
 			rawURI   string
 			readFile func(*uri.URI) ([]byte, error)
-			change   func([]byte, index.LoadFunc) (index.EntityUpdate, error)
+			change   func([]byte, index.LoadFunc) (index.EntityState, error)
 			expected error
 		}{
 			{name: "unknown address", rawURI: "scio://contexts/other", readFile: readText("text"), change: replaceWith("Other", "new"), expected: index.ErrNotFound},
 			{name: "file cannot be read", rawURI: "scio://contexts/shop", readFile: func(*uri.URI) ([]byte, error) { return nil, errRead }, change: replaceWith("Other", "new"), expected: errRead},
 			{
 				name: "change fails", rawURI: "scio://contexts/shop", readFile: readText("text"),
-				change: func([]byte, index.LoadFunc) (index.EntityUpdate, error) {
-					return index.EntityUpdate{Name: "Other", Content: []byte("new")}, errChange
+				change: func([]byte, index.LoadFunc) (index.EntityState, error) {
+					return index.EntityState{Name: "Other", Content: []byte("new")}, errChange
 				},
 				expected: errChange,
 			},
@@ -695,9 +781,9 @@ func TestUpdateEntity(t *testing.T) {
 		t.Cleanup(func() { _ = idx.Close() })
 		mustAddEntities(t, idx, shop)
 		ctx, cancel := context.WithCancel(t.Context())
-		change := func([]byte, index.LoadFunc) (index.EntityUpdate, error) {
+		change := func([]byte, index.LoadFunc) (index.EntityState, error) {
 			cancel()
-			return index.EntityUpdate{Name: "Other", Content: []byte("new")}, nil
+			return index.EntityState{Name: "Other", Content: []byte("new")}, nil
 		}
 		// when
 		err := idx.UpdateEntity(ctx, shop.URI, readText("text"), change)
@@ -733,9 +819,9 @@ func TestUpdateEntity(t *testing.T) {
 				loadURI := mustParseURI(t, tc.loadURI)
 				var loaded []byte
 				var loadErr error
-				change := func(_ []byte, load index.LoadFunc) (index.EntityUpdate, error) {
+				change := func(_ []byte, load index.LoadFunc) (index.EntityState, error) {
 					loaded, loadErr = load(loadURI)
-					return index.EntityUpdate{Name: "Shop", Content: []byte("new content")}, nil
+					return index.EntityState{Name: "Shop", Content: []byte("new content")}, nil
 				}
 				readFile := func(u *uri.URI) ([]byte, error) { return []byte("file of " + u.Raw), nil }
 				// when
@@ -767,12 +853,12 @@ func TestUpdateEntity(t *testing.T) {
 		t.Cleanup(func() { _ = second.Close() })
 		mustAddEntities(t, first, shop)
 		errConflict := errors.New("version conflict")
-		change := func(current []byte, _ index.LoadFunc) (index.EntityUpdate, error) {
+		change := func(current []byte, _ index.LoadFunc) (index.EntityState, error) {
 			if string(current) != "version 1" {
-				return index.EntityUpdate{}, errConflict
+				return index.EntityState{}, errConflict
 			}
 			time.Sleep(20 * time.Millisecond) // gives the other update time to start
-			return index.EntityUpdate{Name: "Shop", Content: []byte("version 2")}, nil
+			return index.EntityState{Name: "Shop", Content: []byte("version 2")}, nil
 		}
 		results := make(chan error, 2)
 		// when
@@ -788,9 +874,9 @@ func readText(text string) func(*uri.URI) ([]byte, error) {
 	return func(*uri.URI) ([]byte, error) { return []byte(text), nil }
 }
 
-func replaceWith(name, content string) func([]byte, index.LoadFunc) (index.EntityUpdate, error) {
-	return func([]byte, index.LoadFunc) (index.EntityUpdate, error) {
-		return index.EntityUpdate{Name: name, Content: []byte(content)}, nil
+func replaceWith(name, content string) func([]byte, index.LoadFunc) (index.EntityState, error) {
+	return func([]byte, index.LoadFunc) (index.EntityState, error) {
+		return index.EntityState{Name: name, Content: []byte(content)}, nil
 	}
 }
 

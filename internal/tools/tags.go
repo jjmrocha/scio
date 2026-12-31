@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jjmrocha/go-algo/sets"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/jjmrocha/scio/internal/index"
@@ -180,18 +181,18 @@ func (h *handlers) changeKnowledge(
 ) (*mcp.CallToolResult, any, error) {
 	var version int
 
-	_, err := h.saveChange(ctx, u, func(current string, load index.LoadFunc) (index.EntityUpdate, error) {
+	_, err := h.saveChange(ctx, u, func(current string, load index.LoadFunc) (index.EntityState, error) {
 		entity, err := parseKnowledge(u.Entity, current)
 		if err != nil {
-			return index.EntityUpdate{}, err
+			return index.EntityState{}, err
 		}
 
 		if err = checkRevision(u, entity.schema, *entity.version, expectedVersion); err != nil {
-			return index.EntityUpdate{}, err
+			return index.EntityState{}, err
 		}
 
 		if err = change(entity, load); err != nil {
-			return index.EntityUpdate{}, err
+			return index.EntityState{}, err
 		}
 
 		*entity.version++
@@ -200,7 +201,7 @@ func (h *handlers) changeKnowledge(
 
 		content, err := entity.encode()
 
-		return index.EntityUpdate{Name: entity.name, Tags: *entity.tags, Relations: *entity.relations, Content: []byte(content)}, err
+		return index.EntityState{Name: entity.name, Tags: *entity.tags, Relations: *entity.relations, Content: []byte(content)}, err
 	})
 	if err != nil {
 		return nil, nil, err
@@ -262,6 +263,49 @@ func inScope(u, tagOrRelation *uri.URI) bool {
 	}
 
 	return *u.Context == *tagOrRelation.Context
+}
+
+var errRepeatedTag = errors.New("the list has this tag more than once")
+
+// checkTags returns one failed item for each wrong tag. The error is for problems that the caller cannot fix.
+func checkTags(load index.LoadFunc, u *uri.URI, tags []string) ([]outputs.FailedItem, error) {
+	var failed []outputs.FailedItem
+
+	seen := sets.New[string]()
+
+	for _, raw := range tags {
+		err := checkListedTag(load, u, raw, seen)
+		if err == nil {
+			continue
+		}
+
+		if _, ok := errors.AsType[*outputs.AppError](err); !ok && !errors.Is(err, errRepeatedTag) {
+			return nil, err
+		}
+
+		failed = append(failed, outputs.FailedItem{Type: "tag", URI: raw, Reason: failureReason(err)})
+	}
+
+	return failed, nil
+}
+
+func checkListedTag(load index.LoadFunc, u *uri.URI, raw string, seen sets.Set[string]) error {
+	tag, err := parseAddress(raw, tagAddress)
+	if err != nil {
+		return err
+	}
+
+	if seen.Contains(tag.Raw) {
+		return errRepeatedTag
+	}
+
+	seen.Add(tag.Raw)
+
+	if !inScope(u, tag) {
+		return outputs.ScopeViolation(u, tag.Raw)
+	}
+
+	return checkTagAllowed(load, u, tag)
 }
 
 func checkTagAllowed(load index.LoadFunc, u, tagURI *uri.URI) error {

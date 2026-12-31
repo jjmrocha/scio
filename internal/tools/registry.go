@@ -68,7 +68,7 @@ func (h *handlers) tagCreate(ctx context.Context, _ *mcp.CallToolRequest, in tag
 		return nil, nil, err
 	}
 
-	return h.createEntity(ctx, u, "", content)
+	return h.createEntity(ctx, u, index.EntityState{Content: []byte(content)}, nil)
 }
 
 var relationCreateTool = &mcp.Tool{
@@ -132,7 +132,7 @@ func (h *handlers) relationCreate(ctx context.Context, _ *mcp.CallToolRequest, i
 		return nil, nil, err
 	}
 
-	return h.createEntity(ctx, u, "", content)
+	return h.createEntity(ctx, u, index.EntityState{Content: []byte(content)}, nil)
 }
 
 var contextCreateTool = &mcp.Tool{
@@ -140,6 +140,7 @@ var contextCreateTool = &mcp.Tool{
 	Title: "Create Context",
 	Description: "Creates a context: the top-level knowledge area for an application, product or repository. " +
 		"The uri is its permanent address, such as scio://contexts/e-commerce-platform. " +
+		"When a tag is not valid, nothing is created, and the error lists every tag to fix. " +
 		"Returns the created context as Markdown with a YAML header.",
 	Annotations: &mcp.ToolAnnotations{
 		DestructiveHint: new(false),
@@ -152,6 +153,7 @@ var domainCreateTool = &mcp.Tool{
 	Title: "Create Domain",
 	Description: "Creates a domain inside an existing context. " +
 		"The uri is its permanent address, such as scio://contexts/ecommerce/domains/business-rules. " +
+		"When a tag is not valid, nothing is created, and the error lists every tag to fix. " +
 		"Returns the created domain as Markdown with a YAML header.",
 	Annotations: &mcp.ToolAnnotations{
 		DestructiveHint: new(false),
@@ -164,7 +166,7 @@ var conceptCreateTool = &mcp.Tool{
 	Title: "Create Concept",
 	Description: "Creates a concept inside an existing domain. " +
 		"The uri is its permanent address, such as scio://contexts/ecommerce/domains/business-rules/concepts/discount-calculation. " +
-		"When a source is not valid, nothing is created, and the error lists every item to fix. " +
+		"When a tag or a source is not valid, nothing is created, and the error lists every item to fix. " +
 		"Returns the created concept as Markdown with a YAML header.",
 	Annotations: &mcp.ToolAnnotations{
 		DestructiveHint: new(false),
@@ -173,9 +175,10 @@ var conceptCreateTool = &mcp.Tool{
 }
 
 type entityCreateInput struct {
-	URI         string `json:"uri" jsonschema:"the permanent address of the new entity"`
-	Name        string `json:"name" jsonschema:"the display name, one line of at most 200 characters"`
-	Description string `json:"description" jsonschema:"what the entity covers, in Markdown"`
+	URI         string   `json:"uri" jsonschema:"the permanent address of the new entity"`
+	Name        string   `json:"name" jsonschema:"the display name, one line of at most 200 characters"`
+	Description string   `json:"description" jsonschema:"what the entity covers, in Markdown"`
+	Tags        []string `json:"tags,omitempty" jsonschema:"the full addresses of existing tags for the new entity, such as scio://tags/critical"`
 }
 
 type conceptCreateInput struct {
@@ -198,6 +201,7 @@ func (h *handlers) contextCreate(ctx context.Context, _ *mcp.CallToolRequest, in
 		return nil, nil, err
 	}
 
+	tags := fn.Map(in.Tags, strings.ToLower)
 	timestamp := h.timestamp()
 
 	content, err := model.EncodeContext(&model.Context{
@@ -208,13 +212,16 @@ func (h *handlers) contextCreate(ctx context.Context, _ *mcp.CallToolRequest, in
 		Version:    firstVersion,
 		Created:    timestamp,
 		LastUpdate: timestamp,
+		Tags:       tags,
 		Body:       body,
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 
-	return h.createEntity(ctx, u, in.Name, content)
+	state := index.EntityState{Name: in.Name, Tags: tags, Content: []byte(content)}
+
+	return h.createEntity(ctx, u, state, checkItems(u, in.Tags, nil))
 }
 
 func (h *handlers) domainCreate(ctx context.Context, _ *mcp.CallToolRequest, in entityCreateInput) (*mcp.CallToolResult, any, error) {
@@ -232,6 +239,7 @@ func (h *handlers) domainCreate(ctx context.Context, _ *mcp.CallToolRequest, in 
 		return nil, nil, err
 	}
 
+	tags := fn.Map(in.Tags, strings.ToLower)
 	timestamp := h.timestamp()
 
 	content, err := model.EncodeDomain(&model.Domain{
@@ -242,13 +250,16 @@ func (h *handlers) domainCreate(ctx context.Context, _ *mcp.CallToolRequest, in 
 		Version:    firstVersion,
 		Created:    timestamp,
 		LastUpdate: timestamp,
+		Tags:       tags,
 		Body:       body,
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 
-	return h.createEntity(ctx, u, in.Name, content)
+	state := index.EntityState{Name: in.Name, Tags: tags, Content: []byte(content)}
+
+	return h.createEntity(ctx, u, state, checkItems(u, in.Tags, nil))
 }
 
 func (h *handlers) conceptCreate(ctx context.Context, _ *mcp.CallToolRequest, in conceptCreateInput) (*mcp.CallToolResult, any, error) {
@@ -266,11 +277,8 @@ func (h *handlers) conceptCreate(ctx context.Context, _ *mcp.CallToolRequest, in
 		return nil, nil, err
 	}
 
-	sources, failed := parseSources(in.Sources)
-	if len(failed) > 0 {
-		return nil, nil, outputs.BatchValidationFailed(u, failed)
-	}
-
+	sources, failedSources := parseSources(in.Sources)
+	tags := fn.Map(in.Tags, strings.ToLower)
 	timestamp := h.timestamp()
 
 	content, err := model.EncodeConcept(&model.Concept{
@@ -281,6 +289,7 @@ func (h *handlers) conceptCreate(ctx context.Context, _ *mcp.CallToolRequest, in
 		Version:    firstVersion,
 		Created:    timestamp,
 		LastUpdate: timestamp,
+		Tags:       tags,
 		Sources:    sources,
 		Body:       body,
 	})
@@ -288,11 +297,35 @@ func (h *handlers) conceptCreate(ctx context.Context, _ *mcp.CallToolRequest, in
 		return nil, nil, err
 	}
 
-	return h.createEntity(ctx, u, in.Name, content)
+	state := index.EntityState{Name: in.Name, Tags: tags, Content: []byte(content)}
+
+	return h.createEntity(ctx, u, state, checkItems(u, in.Tags, failedSources))
 }
 
-func (h *handlers) createEntity(ctx context.Context, u *uri.URI, name, content string) (*mcp.CallToolResult, any, error) {
-	if err := h.idx.CreateEntity(ctx, u, name, []byte(content)); err != nil {
+// checkItems returns the check of all lists in a create call. It reports every wrong item in one error.
+func checkItems(u *uri.URI, tags []string, failedSources []outputs.FailedItem) func(load index.LoadFunc) error {
+	return func(load index.LoadFunc) error {
+		failed, err := checkTags(load, u, tags)
+		if err != nil {
+			return err
+		}
+
+		failed = append(failed, failedSources...)
+		if len(failed) > 0 {
+			return outputs.BatchValidationFailed(u, failed)
+		}
+
+		return nil
+	}
+}
+
+func (h *handlers) createEntity(
+	ctx context.Context,
+	u *uri.URI,
+	entity index.EntityState,
+	check func(load index.LoadFunc) error,
+) (*mcp.CallToolResult, any, error) {
+	if err := h.idx.CreateEntity(ctx, u, entity, h.readFile, check); err != nil {
 		switch {
 		case errors.Is(err, index.ErrAlreadyExists):
 			return nil, nil, outputs.AlreadyExists(u.Entity, u.Raw)
@@ -305,7 +338,7 @@ func (h *handlers) createEntity(ctx context.Context, u *uri.URI, name, content s
 
 	h.wake()
 
-	return textResult(content), nil, nil
+	return textResult(string(entity.Content)), nil, nil
 }
 
 type addressRule struct {

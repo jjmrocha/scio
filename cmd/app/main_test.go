@@ -387,6 +387,28 @@ func TestRun(t *testing.T) {
 		assert.NoError(t, <-done)
 	})
 
+	t.Run("tag from a create call is written to the concept file", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		done := startRun(t.Context(), root, serverTransport)
+		session := mustConnect(t, clientTransport)
+		mustCallTool(t, session, "context_create", entityArguments("scio://contexts/shop", "Shop"))
+		mustCallTool(t, session, "domain_create", entityArguments("scio://contexts/shop/domains/pricing", "Pricing"))
+		mustCallTool(t, session, "tag_create", map[string]any{"uri": "scio://tags/critical", "description": "Critical things.", "allowed-entities": []string{}})
+		arguments := entityArguments("scio://contexts/shop/domains/pricing/concepts/discount", "Discount")
+		arguments["tags"] = []string{"scio://tags/critical"}
+		// when
+		mustCallTool(t, session, "concept_create", arguments)
+		// then
+		assert.Eventually(t, func() bool {
+			content, readErr := os.ReadFile(filepath.Join(root, "contexts", "shop", "domains", "pricing", "discount.md"))
+			return readErr == nil && strings.Contains(string(content), "\ntags:\n    - scio://tags/critical\n")
+		}, 5*time.Second, 10*time.Millisecond)
+		require.NoError(t, session.Close())
+		assert.NoError(t, <-done)
+	})
+
 	t.Run("added relation is written to the context file", func(t *testing.T) {
 		// given
 		root := t.TempDir()

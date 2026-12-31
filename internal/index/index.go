@@ -141,7 +141,16 @@ var ErrAlreadyExists = errors.New("entity already exists")
 
 var ErrParentNotFound = errors.New("parent entity not found")
 
-func (i *Index) CreateEntity(ctx context.Context, u *uri.URI, name string, content []byte) error {
+// CreateEntity holds the write lock while readFile and check run, so they must not call the index.
+// check runs once the address is free and the parent exists. It can read other entities with load.
+// A nil check means that there is nothing to check.
+func (i *Index) CreateEntity(
+	ctx context.Context,
+	u *uri.URI,
+	entity EntityState,
+	readFile func(u *uri.URI) ([]byte, error),
+	check func(load LoadFunc) error,
+) error {
 	tx, err := i.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("failed to start a transaction: %w", err)
@@ -169,11 +178,22 @@ func (i *Index) CreateEntity(ctx context.Context, u *uri.URI, name string, conte
 		}
 	}
 
-	if err = insertEntities(tx, []storage.EntityFile{{URI: u, Name: name, Path: storage.FilePath(u)}}); err != nil {
+	if check != nil {
+		load := func(u *uri.URI) ([]byte, error) {
+			return currentContent(ctx, tx, u, readFile)
+		}
+
+		if err = check(load); err != nil {
+			return err
+		}
+	}
+
+	file := storage.EntityFile{URI: u, Name: entity.Name, Tags: entity.Tags, Relations: entity.Relations, Path: storage.FilePath(u)}
+	if err = insertEntities(tx, []storage.EntityFile{file}); err != nil {
 		return err
 	}
 
-	if err = queueWrite(ctx, tx, u, content); err != nil {
+	if err = queueWrite(ctx, tx, u, entity.Content); err != nil {
 		return err
 	}
 
@@ -189,8 +209,8 @@ var ErrNotFound = errors.New("entity not found")
 // LoadFunc returns the current content of an entity, or ErrNotFound.
 type LoadFunc func(u *uri.URI) ([]byte, error)
 
-// EntityUpdate is the new state of an entity. Tags and Relations are the full lists, not only the changed ones.
-type EntityUpdate struct {
+// EntityState is the new state of an entity. Tags and Relations are the full lists, not only the changed ones.
+type EntityState struct {
 	Name      string
 	Tags      []string
 	Relations []model.RelationRef
@@ -203,7 +223,7 @@ func (i *Index) UpdateEntity(
 	ctx context.Context,
 	u *uri.URI,
 	readFile func(u *uri.URI) ([]byte, error),
-	change func(current []byte, load LoadFunc) (EntityUpdate, error),
+	change func(current []byte, load LoadFunc) (EntityState, error),
 ) error {
 	tx, err := i.db.BeginTx(ctx, nil)
 	if err != nil {

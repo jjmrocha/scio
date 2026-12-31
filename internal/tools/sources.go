@@ -117,19 +117,19 @@ func (h *handlers) changeSources(
 ) (*mcp.CallToolResult, any, error) {
 	var version int
 
-	_, err := h.saveChange(ctx, u, func(current string, _ index.LoadFunc) (index.EntityUpdate, error) {
+	_, err := h.saveChange(ctx, u, func(current string, _ index.LoadFunc) (index.EntityState, error) {
 		concept, err := model.ParseConcept(current)
 		if err != nil {
-			return index.EntityUpdate{}, err
+			return index.EntityState{}, err
 		}
 
 		if err = checkRevision(u, concept.Schema, concept.Version, expectedVersion); err != nil {
-			return index.EntityUpdate{}, err
+			return index.EntityState{}, err
 		}
 
 		concept.Sources, err = change(concept.Sources)
 		if err != nil {
-			return index.EntityUpdate{}, err
+			return index.EntityState{}, err
 		}
 
 		concept.Version++
@@ -138,7 +138,7 @@ func (h *handlers) changeSources(
 
 		content, err := model.EncodeConcept(concept)
 
-		return index.EntityUpdate{Name: concept.Name, Tags: concept.Tags, Relations: concept.Relations, Content: []byte(content)}, err
+		return index.EntityState{Name: concept.Name, Tags: concept.Tags, Relations: concept.Relations, Content: []byte(content)}, err
 	})
 	if err != nil {
 		return nil, nil, err
