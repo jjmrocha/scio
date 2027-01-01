@@ -10,17 +10,19 @@ import (
 )
 
 const (
-	detailURI        = "uri"
-	detailEntityType = "entity_type"
-	detailEntityURI  = "entity_uri"
-	detailSourceType = "source_type"
-	detailHref       = "href"
-	detailTagURI     = "tag_uri"
-	detailRelation   = "relation_uri"
-	detailTarget     = "target_uri"
-	detailConstraint = "constraint_type"
-	detailExpected   = "expected_types"
-	detailActual     = "actual_type"
+	detailURI           = "uri"
+	detailEntityType    = "entity_type"
+	detailEntityURI     = "entity_uri"
+	detailSourceType    = "source_type"
+	detailHref          = "href"
+	detailTagURI        = "tag_uri"
+	detailRelation      = "relation_uri"
+	detailReferences    = "reference_count"
+	detailReferExamples = "example_references"
+	detailTarget        = "target_uri"
+	detailConstraint    = "constraint_type"
+	detailExpected      = "expected_types"
+	detailActual        = "actual_type"
 )
 
 type AppError struct {
@@ -326,6 +328,32 @@ func RelationNotOnEntity(entity *uri.URI, ref model.RelationRef) *AppError {
 			detailEntityURI:  entity.Raw,
 		},
 		SuggestedAction: fmt.Sprintf("Read %s and use the type and target of one of its relations", entity.Raw),
+	}
+}
+
+func TagInUse(tag *uri.URI, count int, examples []string) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("the tag %s cannot be deleted, because it is still in use (entities: %d)", tag.Raw, count),
+		ErrorCode: ErrTagInUse,
+		Details: map[string]any{
+			detailTagURI:        tag.Raw,
+			detailReferences:    count,
+			detailReferExamples: examples,
+		},
+		SuggestedAction: "Remove the tag from these entities first. find_by_tag lists all of them",
+	}
+}
+
+func RelationInUse(relation *uri.URI, count int, examples []string) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("the relation type %s cannot be deleted, because it is still in use (entities: %d)", relation.Raw, count),
+		ErrorCode: ErrRelationInUse,
+		Details: map[string]any{
+			detailRelation:      relation.Raw,
+			detailReferences:    count,
+			detailReferExamples: examples,
+		},
+		SuggestedAction: "Remove the relations of this type from the entities in example_references first, then retry",
 	}
 }
 

@@ -36,6 +36,9 @@ func Register(server *mcp.Server, idx *index.Index, rootDir string, wake func(),
 	mcp.AddTool(server, domainUpdateTool, h.domainUpdate)
 	mcp.AddTool(server, conceptUpdateTool, h.conceptUpdate)
 
+	mcp.AddTool(server, tagDeleteTool, h.tagDelete)
+	mcp.AddTool(server, relationDeleteTool, h.relationDelete)
+
 	mcp.AddTool(server, conceptAddSourceTool, h.conceptAddSource)
 	mcp.AddTool(server, conceptRemoveSourceTool, h.conceptRemoveSource)
 

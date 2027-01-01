@@ -278,6 +278,126 @@ func (i *Index) UpdateEntity(
 	return nil
 }
 
+const maxUsageExamples = 10
+
+// InUseError says that other entities use the one to delete. Examples has the addresses of some of them.
+type InUseError struct {
+	Count    int
+	Examples []string
+}
+
+func (e *InUseError) Error() string { return fmt.Sprintf("used by %d entities", e.Count) }
+
+// DeleteEntity deletes a tag or a relation type that nothing uses.
+// It holds the write lock while readFile and check run, so they must not call the index.
+func (i *Index) DeleteEntity(
+	ctx context.Context,
+	u *uri.URI,
+	readFile func(u *uri.URI) ([]byte, error),
+	check func(current []byte) error,
+) error {
+	tx, err := i.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to start a transaction: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	current, err := currentContent(ctx, tx, u, readFile)
+	if err != nil {
+		return err
+	}
+
+	if err = check(current); err != nil {
+		return err
+	}
+
+	if err = findUsage(ctx, tx, u); err != nil {
+		return err
+	}
+
+	if err = removeEntity(ctx, tx, u); err != nil {
+		return err
+	}
+
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("failed to delete %s: %w", u, err)
+	}
+
+	return nil
+}
+
+const tagUsage = `
+SELECT uri, COUNT(*) OVER ()
+FROM (SELECT entity_uri AS user_uri FROM entity_tags WHERE tag_uri = ?)` + usageByKnowledge
+
+const relationUsage = `
+SELECT uri, COUNT(*) OVER ()
+FROM (SELECT DISTINCT source_uri AS user_uri FROM entity_relations WHERE relation_type_uri = ?)` + usageByKnowledge
+
+const usageByKnowledge = `
+JOIN entities ON uri = user_uri
+WHERE entity_type IN ('context', 'domain', 'concept')
+ORDER BY uri
+LIMIT ?`
+
+// findUsage returns an *InUseError when a context, domain or concept uses the tag or relation type.
+func findUsage(ctx context.Context, tx *sql.Tx, u *uri.URI) error {
+	var usage string
+
+	switch u.Entity {
+	case model.EntityTypeTag:
+		usage = tagUsage
+	case model.EntityTypeRelation:
+		usage = relationUsage
+	default:
+		return fmt.Errorf("a %s cannot be deleted", u.Entity)
+	}
+
+	rows, err := tx.QueryContext(ctx, usage, u.Raw, maxUsageExamples)
+	if err != nil {
+		return fmt.Errorf("failed to look for entities that use %s: %w", u, err)
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	var inUse InUseError
+
+	for rows.Next() {
+		var address string
+
+		if err := rows.Scan(&address, &inUse.Count); err != nil {
+			return fmt.Errorf("failed to read an entity that uses %s: %w", u, err)
+		}
+
+		inUse.Examples = append(inUse.Examples, address)
+	}
+
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("failed to look for entities that use %s: %w", u, err)
+	}
+
+	if inUse.Count > 0 {
+		return &inUse
+	}
+
+	return nil
+}
+
+func removeEntity(ctx context.Context, tx *sql.Tx, u *uri.URI) error {
+	for _, statement := range []string{
+		"DELETE FROM entity_tags WHERE entity_uri = ?",
+		"DELETE FROM entity_relations WHERE source_uri = ?",
+		"DELETE FROM entities WHERE uri = ?",
+	} {
+		if _, err := tx.ExecContext(ctx, statement, u.Raw); err != nil {
+			return fmt.Errorf("failed to remove %s from the index: %w", u, err)
+		}
+	}
+
+	return queueDelete(ctx, tx, u)
+}
+
 func currentContent(ctx context.Context, tx *sql.Tx, u *uri.URI, readFile func(u *uri.URI) ([]byte, error)) ([]byte, error) {
 	exists, err := entityExists(ctx, tx, u.Raw)
 	if err != nil {
@@ -310,6 +430,21 @@ ON CONFLICT (entity_uri) DO UPDATE SET
 		u.Raw, storage.FilePath(u), content)
 	if err != nil {
 		return fmt.Errorf("failed to queue the file of %s: %w", u, err)
+	}
+
+	return nil
+}
+
+func queueDelete(ctx context.Context, tx *sql.Tx, u *uri.URI) error {
+	_, err := tx.ExecContext(ctx, `
+INSERT INTO outbox (entity_uri, file_path, operation, file_content) VALUES (?, ?, 'delete', NULL)
+ON CONFLICT (entity_uri) DO UPDATE SET
+    file_path = excluded.file_path,
+    operation = excluded.operation,
+    file_content = excluded.file_content`,
+		u.Raw, storage.FilePath(u))
+	if err != nil {
+		return fmt.Errorf("failed to queue the delete of %s: %w", u, err)
 	}
 
 	return nil

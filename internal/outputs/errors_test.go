@@ -246,6 +246,26 @@ func TestConstructors(t *testing.T) {
 			expectedDetails: map[string]any{"entity_type": "relation", "uri": "scio://relations/implements", "target_uri": "scio://contexts/bank", "entity_uri": "scio://contexts/shop"},
 		},
 		{
+			name: "tag that is still in use",
+			build: func(t testing.TB) *outputs.AppError {
+				return outputs.TagInUse(mustParseURI(t, "scio://tags/critical"), 12, []string{"scio://contexts/bank", "scio://contexts/shop"})
+			},
+			expectedCode: outputs.ErrTagInUse,
+			expectedDetails: map[string]any{
+				"tag_uri": "scio://tags/critical", "reference_count": 12, "example_references": []string{"scio://contexts/bank", "scio://contexts/shop"},
+			},
+		},
+		{
+			name: "relation type that is still in use",
+			build: func(t testing.TB) *outputs.AppError {
+				return outputs.RelationInUse(mustParseURI(t, "scio://relations/implements"), 1, []string{"scio://contexts/shop"})
+			},
+			expectedCode: outputs.ErrRelationInUse,
+			expectedDetails: map[string]any{
+				"relation_uri": "scio://relations/implements", "reference_count": 1, "example_references": []string{"scio://contexts/shop"},
+			},
+		},
+		{
 			name: "missing context of a domain",
 			build: func(t testing.TB) *outputs.AppError {
 				return outputs.ParentNotFound(mustParseURI(t, "scio://contexts/shop/domains/pricing"))

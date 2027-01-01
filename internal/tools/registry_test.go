@@ -800,6 +800,9 @@ func TestRegister(t *testing.T) {
 		"domain_update":   "Update Domain",
 		"concept_update":  "Update Concept",
 
+		"tag_delete":      "Delete Tag",
+		"relation_delete": "Delete Relation Type",
+
 		"concept_add_source":    "Add Source",
 		"concept_remove_source": "Remove Source",
 
@@ -823,6 +826,8 @@ func TestRegister(t *testing.T) {
 	}
 	readOnly := map[string]bool{"find_by_name": true, "find_by_tag": true, "find_by_relation": true}
 	destructive := map[string]bool{
+		"tag_delete":              true,
+		"relation_delete":         true,
 		"concept_remove_source":   true,
 		"context_remove_tag":      true,
 		"domain_remove_tag":       true,

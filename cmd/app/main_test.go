@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -409,6 +410,25 @@ func TestRun(t *testing.T) {
 		assert.Eventually(t, func() bool {
 			content, readErr := os.ReadFile(filepath.Join(root, "contexts", "shop", "domains", "pricing", "discount.md"))
 			return readErr == nil && strings.Contains(string(content), "\ntags:\n    - scio://tags/critical\nrelations:\n    - type: scio://relations/uses\n      target: scio://contexts/shop\n")
+		}, 5*time.Second, 10*time.Millisecond)
+		require.NoError(t, session.Close())
+		assert.NoError(t, <-done)
+	})
+
+	t.Run("file of a deleted tag is removed", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustWriteFile(t, root, "tags/critical.md", "---\nentity: tag\nschema: 1\nuri: scio://tags/critical\nversion: 3\n---\n")
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		done := startRun(t.Context(), root, serverTransport)
+		session := mustConnect(t, clientTransport)
+		// when
+		result := mustCallTool(t, session, "tag_delete", map[string]any{"uri": "scio://tags/critical", "expected_version": 3})
+		// then
+		assert.JSONEq(t, `{"uri":"scio://tags/critical","deleted":true,"action":"deleted"}`, result)
+		assert.Eventually(t, func() bool {
+			_, statErr := os.Stat(filepath.Join(root, "tags", "critical.md"))
+			return errors.Is(statErr, fs.ErrNotExist)
 		}, 5*time.Second, 10*time.Millisecond)
 		require.NoError(t, session.Close())
 		assert.NoError(t, <-done)

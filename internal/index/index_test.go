@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -878,6 +879,167 @@ func replaceWith(name, content string) func([]byte, index.LoadFunc) (index.Entit
 	return func([]byte, index.LoadFunc) (index.EntityState, error) {
 		return index.EntityState{Name: name, Content: []byte(content)}, nil
 	}
+}
+
+func TestDeleteEntity(t *testing.T) {
+	const critical, uses = "scio://tags/critical", "scio://relations/uses"
+	accept := func([]byte) error { return nil }
+
+	t.Run("removes the entity and queues the delete of its file", func(t *testing.T) {
+		tests := []struct {
+			name            string
+			rawURI          string
+			path            string
+			pending         string
+			expectedCurrent string
+		}{
+			{name: "tag", rawURI: critical, path: "tags/critical.md", expectedCurrent: "from the file"},
+			{name: "relation type of a context", rawURI: "scio://contexts/shop/relations/uses", path: "contexts/shop/relations/uses.md", expectedCurrent: "from the file"},
+			{name: "pending write is replaced", rawURI: critical, path: "tags/critical.md", pending: "from the outbox", expectedCurrent: "from the outbox"},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				path := filepath.Join(t.TempDir(), "knowledge.db")
+				idx := mustOpen(t, path)
+				t.Cleanup(func() { _ = idx.Close() })
+				u := mustParseURI(t, tc.rawURI)
+				mustAddEntities(t, idx,
+					storage.EntityFile{URI: u, Path: tc.path, Tags: []string{"scio://tags/by-hand"}, Relations: []model.RelationRef{{Type: uses, Target: critical}}},
+					storage.EntityFile{URI: mustParseURI(t, "scio://contexts/bank"), Name: "Bank", Path: "contexts/bank/context.md", Tags: []string{"scio://tags/other"}},
+				)
+				if tc.pending != "" {
+					mustAddPendingWrite(t, path, tc.rawURI, tc.pending)
+				}
+				var received string
+				check := func(current []byte) error {
+					received = string(current)
+					return nil
+				}
+				// when
+				err := idx.DeleteEntity(t.Context(), u, readText("from the file"), check)
+				// then
+				assert.NoError(t, err)
+				assert.Equal(t, tc.expectedCurrent, received)
+				rows := mustEntityRows(t, path)
+				require.Len(t, rows, 1)
+				assert.Equal(t, "scio://contexts/bank", rows[0].uri)
+				assert.Equal(t, []tagRow{{"scio://contexts/bank", "scio://tags/other"}}, mustTagRows(t, path))
+				assert.Empty(t, mustRelationRows(t, path))
+				assert.Equal(t, []outboxRow{{uri: tc.rawURI, path: tc.path, operation: "delete"}}, mustOutboxRows(t, path))
+			})
+		}
+	})
+
+	t.Run("entity in use stays", func(t *testing.T) {
+		var twelve []string
+		for i := range 12 {
+			twelve = append(twelve, fmt.Sprintf("scio://contexts/shop-%02d", i))
+		}
+
+		tests := []struct {
+			name             string
+			rawURI           string
+			users            []string
+			tags             []string
+			relations        []model.RelationRef
+			expectedCount    int
+			expectedExamples []string
+		}{
+			{name: "tag", rawURI: critical, users: twelve[:2], tags: []string{critical}, expectedCount: 2, expectedExamples: twelve[:2]},
+			{name: "at most 10 examples", rawURI: critical, users: twelve, tags: []string{critical}, expectedCount: 12, expectedExamples: twelve[:10]},
+			{
+				name: "two relations of an entity count once", rawURI: uses, users: twelve[:1],
+				relations:     []model.RelationRef{{Type: uses, Target: "scio://contexts/a"}, {Type: uses, Target: "scio://contexts/b"}},
+				expectedCount: 1, expectedExamples: twelve[:1],
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				path := filepath.Join(t.TempDir(), "knowledge.db")
+				idx := mustOpen(t, path)
+				t.Cleanup(func() { _ = idx.Close() })
+				u := mustParseURI(t, tc.rawURI)
+				mustAddEntities(t, idx, storage.EntityFile{URI: u, Path: storage.FilePath(u)})
+				for _, user := range tc.users {
+					userURI := mustParseURI(t, user)
+					mustAddEntities(t, idx, storage.EntityFile{URI: userURI, Name: "User", Path: storage.FilePath(userURI), Tags: tc.tags, Relations: tc.relations})
+				}
+				// when
+				err := idx.DeleteEntity(t.Context(), u, readText("text"), accept)
+				// then
+				var inUse *index.InUseError
+				require.ErrorAs(t, err, &inUse)
+				assert.Equal(t, tc.expectedCount, inUse.Count)
+				assert.Equal(t, tc.expectedExamples, inUse.Examples)
+				assert.Equal(t, len(tc.users)+1, mustCountRows(t, path, "entities"))
+				assert.Empty(t, mustOutboxRows(t, path))
+			})
+		}
+	})
+
+	t.Run("failure changes nothing", func(t *testing.T) {
+		errRead := errors.New("read failed")
+		errCheck := errors.New("check failed")
+
+		tests := []struct {
+			name     string
+			rawURI   string
+			readFile func(*uri.URI) ([]byte, error)
+			check    func([]byte) error
+			expected error
+		}{
+			{name: "unknown address", rawURI: "scio://tags/other", readFile: readText("text"), check: accept, expected: index.ErrNotFound},
+			{name: "file cannot be read", rawURI: critical, readFile: func(*uri.URI) ([]byte, error) { return nil, errRead }, check: accept, expected: errRead},
+			{name: "refused by the check, also when in use", rawURI: critical, readFile: readText("text"), check: func([]byte) error { return errCheck }, expected: errCheck},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				path := filepath.Join(t.TempDir(), "knowledge.db")
+				idx := mustOpen(t, path)
+				t.Cleanup(func() { _ = idx.Close() })
+				mustAddEntities(t, idx,
+					storage.EntityFile{URI: mustParseURI(t, critical), Path: "tags/critical.md"},
+					storage.EntityFile{URI: mustParseURI(t, "scio://contexts/shop"), Name: "Shop", Path: "contexts/shop/context.md", Tags: []string{critical}},
+				)
+				// when
+				err := idx.DeleteEntity(t.Context(), mustParseURI(t, tc.rawURI), tc.readFile, tc.check)
+				// then
+				assert.ErrorIs(t, err, tc.expected)
+				assert.Equal(t, 2, mustCountRows(t, path, "entities"))
+				assert.Empty(t, mustOutboxRows(t, path))
+			})
+		}
+	})
+
+	t.Run("context is refused", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		shop := storage.EntityFile{URI: mustParseURI(t, "scio://contexts/shop"), Name: "Shop", Path: "contexts/shop/context.md"}
+		mustAddEntities(t, idx, shop)
+		// when
+		err := idx.DeleteEntity(t.Context(), shop.URI, readText("text"), accept)
+		// then
+		assert.EqualError(t, err, "a context cannot be deleted")
+		assert.Equal(t, 1, mustCountRows(t, path, "entities"))
+	})
+
+	t.Run("closed index", func(t *testing.T) {
+		// given
+		idx := mustOpen(t, ":memory:")
+		require.NoError(t, idx.Close())
+		// when
+		err := idx.DeleteEntity(t.Context(), mustParseURI(t, critical), readText("text"), accept)
+		// then
+		assert.ErrorContains(t, err, "database is closed")
+	})
 }
 
 func TestEntityPath(t *testing.T) {
