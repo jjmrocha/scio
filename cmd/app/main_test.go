@@ -387,7 +387,7 @@ func TestRun(t *testing.T) {
 		assert.NoError(t, <-done)
 	})
 
-	t.Run("tag from a create call is written to the concept file", func(t *testing.T) {
+	t.Run("tag and relation from a create call are written to the concept file", func(t *testing.T) {
 		// given
 		root := t.TempDir()
 		serverTransport, clientTransport := mcp.NewInMemoryTransports()
@@ -398,12 +398,17 @@ func TestRun(t *testing.T) {
 		mustCallTool(t, session, "tag_create", map[string]any{"uri": "scio://tags/critical", "description": "Critical things.", "allowed-entities": []string{}})
 		arguments := entityArguments("scio://contexts/shop/domains/pricing/concepts/discount", "Discount")
 		arguments["tags"] = []string{"scio://tags/critical"}
+		mustCallTool(t, session, "relation_create", map[string]any{
+			"uri": "scio://relations/uses", "description": "Uses another one.", "allowed-source-entities": []string{},
+			"allowed-target-entities": []string{}, "transitive": false, "symmetric": false,
+		})
+		arguments["relations"] = []any{map[string]any{"type": "scio://relations/uses", "target": "scio://contexts/shop"}}
 		// when
 		mustCallTool(t, session, "concept_create", arguments)
 		// then
 		assert.Eventually(t, func() bool {
 			content, readErr := os.ReadFile(filepath.Join(root, "contexts", "shop", "domains", "pricing", "discount.md"))
-			return readErr == nil && strings.Contains(string(content), "\ntags:\n    - scio://tags/critical\n")
+			return readErr == nil && strings.Contains(string(content), "\ntags:\n    - scio://tags/critical\nrelations:\n    - type: scio://relations/uses\n      target: scio://contexts/shop\n")
 		}, 5*time.Second, 10*time.Millisecond)
 		require.NoError(t, session.Close())
 		assert.NoError(t, <-done)

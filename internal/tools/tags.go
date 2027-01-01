@@ -270,20 +270,14 @@ var errRepeatedTag = errors.New("the list has this tag more than once")
 // checkTags returns one failed item for each wrong tag. The error is for problems that the caller cannot fix.
 func checkTags(load index.LoadFunc, u *uri.URI, tags []string) ([]outputs.FailedItem, error) {
 	var failed []outputs.FailedItem
+	var err error
 
 	seen := sets.New[string]()
 
 	for _, raw := range tags {
-		err := checkListedTag(load, u, raw, seen)
-		if err == nil {
-			continue
-		}
-
-		if _, ok := errors.AsType[*outputs.AppError](err); !ok && !errors.Is(err, errRepeatedTag) {
+		if failed, err = appendFailure(failed, itemTag, raw, checkListedTag(load, u, raw, seen)); err != nil {
 			return nil, err
 		}
-
-		failed = append(failed, outputs.FailedItem{Type: "tag", URI: raw, Reason: failureReason(err)})
 	}
 
 	return failed, nil

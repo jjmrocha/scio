@@ -183,7 +183,7 @@ func parseSources(inputs []sourceInput) ([]model.Source, []outputs.FailedItem) {
 		}
 
 		if err != nil {
-			failed = append(failed, outputs.FailedItem{Type: "source", URI: shortHref(in.Href), Reason: failureReason(err)})
+			failed = append(failed, outputs.FailedItem{Type: itemSource, URI: shortHref(in.Href), Reason: failureReason(err)})
 			continue
 		}
 

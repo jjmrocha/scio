@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jjmrocha/go-algo/sets"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/jjmrocha/scio/internal/index"
@@ -133,7 +134,7 @@ func (h *handlers) addRelation(ctx context.Context, in addRelationInput, rule ad
 		return nil, nil, err
 	}
 
-	ref := model.RelationRef{Type: link.relation.Raw, Target: link.target.Raw}
+	ref := link.ref()
 
 	return h.changeKnowledge(ctx, link.source, in.ExpectedVersion, "relation added", func(entity *knowledgeEntity, load index.LoadFunc) error {
 		if hasRelation(*entity.relations, ref) {
@@ -175,6 +176,10 @@ type relationLink struct {
 	target   *uri.URI
 }
 
+func (l *relationLink) ref() model.RelationRef {
+	return model.RelationRef{Type: l.relation.Raw, Target: l.target.Raw}
+}
+
 func parseLink(in addRelationInput, rule addressRule) (*relationLink, error) {
 	source, err := parseAddress(in.URI, rule)
 	if err != nil {
@@ -192,7 +197,7 @@ func parseLink(in addRelationInput, rule addressRule) (*relationLink, error) {
 	}
 
 	if target.Raw == source.Raw {
-		return nil, outputs.ValidationFailed("target", in.Target, "must not be the entity itself")
+		return nil, errTargetIsSource(in.Target)
 	}
 
 	if !inScope(source, relation) {
@@ -200,6 +205,10 @@ func parseLink(in addRelationInput, rule addressRule) (*relationLink, error) {
 	}
 
 	return &relationLink{source: source, relation: relation, target: target}, nil
+}
+
+func errTargetIsSource(raw string) error {
+	return outputs.ValidationFailed("target", raw, "must not be the entity itself")
 }
 
 const targetPattern = `^scio://contexts/[a-z0-9][a-z0-9-]*(/domains/[a-z0-9][a-z0-9-]*(/concepts/[a-z0-9][a-z0-9-]*)?)?$`
@@ -222,41 +231,64 @@ func sameRelation(a, b model.RelationRef) bool {
 }
 
 func checkRelationAllowed(load index.LoadFunc, link *relationLink) error {
-	ref := model.RelationRef{Type: link.relation.Raw, Target: link.target.Raw}
+	relationType, err := loadRelationType(load, link.source, link.relation)
+	if err != nil {
+		return err
+	}
 
-	content, err := load(link.relation)
+	if err = checkTargetExists(load, link.source, link.ref(), link.target); err != nil {
+		return err
+	}
+
+	if err = checkSourceAllowed(link.source, link.relation, relationType); err != nil {
+		return err
+	}
+
+	return checkTargetAllowed(link.source, link.ref(), link.target.Entity, relationType)
+}
+
+func loadRelationType(load index.LoadFunc, source, relation *uri.URI) (*model.RelationType, error) {
+	content, err := load(relation)
 	if errors.Is(err, index.ErrNotFound) {
-		return outputs.RelationTypeNotFound(link.source, link.relation.Raw)
+		return nil, outputs.RelationTypeNotFound(source, relation.Raw)
 	}
 
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	relation, err := model.ParseRelationType(string(content))
+	relationType, err := model.ParseRelationType(string(content))
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	if err = checkRevision(link.relation, relation.Schema, relation.Version, nil); err != nil {
-		return err
+	if err = checkRevision(relation, relationType.Schema, relationType.Version, nil); err != nil {
+		return nil, err
 	}
 
-	_, err = load(link.target)
+	return relationType, nil
+}
+
+func checkTargetExists(load index.LoadFunc, source *uri.URI, ref model.RelationRef, target *uri.URI) error {
+	_, err := load(target)
 	if errors.Is(err, index.ErrNotFound) {
-		return outputs.TargetNotFound(link.source, ref)
+		return outputs.TargetNotFound(source, ref)
 	}
 
-	if err != nil {
-		return err
+	return err
+}
+
+func checkSourceAllowed(source, relation *uri.URI, relationType *model.RelationType) error {
+	if !allowsType(relationType.AllowedSourceEntities, source.Entity) {
+		return outputs.RelationSourceMismatch(source, relation.Raw, relationType.AllowedSourceEntities)
 	}
 
-	if !allowsType(relation.AllowedSourceEntities, link.source.Entity) {
-		return outputs.RelationSourceMismatch(link.source, link.relation.Raw, relation.AllowedSourceEntities)
-	}
+	return nil
+}
 
-	if !allowsType(relation.AllowedTargetEntities, link.target.Entity) {
-		return outputs.RelationTargetMismatch(link.source, ref, link.target.Entity, relation.AllowedTargetEntities)
+func checkTargetAllowed(source *uri.URI, ref model.RelationRef, targetType string, relationType *model.RelationType) error {
+	if !allowsType(relationType.AllowedTargetEntities, targetType) {
+		return outputs.RelationTargetMismatch(source, ref, targetType, relationType.AllowedTargetEntities)
 	}
 
 	return nil
@@ -264,4 +296,82 @@ func checkRelationAllowed(load index.LoadFunc, link *relationLink) error {
 
 func allowsType(allowed []string, entityType string) bool {
 	return len(allowed) == 0 || slices.Contains(allowed, entityType)
+}
+
+type relationInput struct {
+	Type   string `json:"type" jsonschema:"the full address of the relation type, such as scio://relations/implements"`
+	Target string `json:"target" jsonschema:"the address of the context, domain or concept that the relation points to"`
+}
+
+func (in relationInput) ref() model.RelationRef {
+	return model.RelationRef{Type: strings.ToLower(in.Type), Target: strings.ToLower(in.Target)}
+}
+
+const repeatedRelation = "the list has this relation more than once"
+
+// checkRelations returns the failed items of a list. A relation with a wrong type and a wrong target gives two.
+// The error is for problems that the caller cannot fix.
+func checkRelations(load index.LoadFunc, u *uri.URI, relations []relationInput) ([]outputs.FailedItem, error) {
+	var failed []outputs.FailedItem
+	var err error
+
+	seen := sets.New[model.RelationRef]()
+
+	for _, in := range relations {
+		if seen.Contains(in.ref()) {
+			failed = append(failed, outputs.FailedItem{Type: itemRelationTarget, URI: in.Target, Reason: repeatedRelation})
+			continue
+		}
+
+		seen.Add(in.ref())
+
+		typeErr, targetErr := checkListedRelation(load, u, in)
+
+		if failed, err = appendFailure(failed, itemRelationType, in.Type, typeErr); err != nil {
+			return nil, err
+		}
+
+		if failed, err = appendFailure(failed, itemRelationTarget, in.Target, targetErr); err != nil {
+			return nil, err
+		}
+	}
+
+	return failed, nil
+}
+
+func checkListedRelation(load index.LoadFunc, u *uri.URI, in relationInput) (typeErr, targetErr error) {
+	relationType, typeErr := usableRelationType(load, u, in.Type)
+
+	target, targetErr := parseTarget(in.Target)
+	if targetErr != nil {
+		return typeErr, targetErr
+	}
+
+	if target.Raw == u.Raw {
+		return typeErr, errTargetIsSource(in.Target)
+	}
+
+	if targetErr = checkTargetExists(load, u, in.ref(), target); targetErr != nil || typeErr != nil {
+		return typeErr, targetErr
+	}
+
+	return nil, checkTargetAllowed(u, in.ref(), target.Entity, relationType)
+}
+
+func usableRelationType(load index.LoadFunc, source *uri.URI, raw string) (*model.RelationType, error) {
+	relation, err := parseAddress(raw, relationAddress)
+	if err != nil {
+		return nil, err
+	}
+
+	if !inScope(source, relation) {
+		return nil, outputs.ScopeViolation(source, relation.Raw)
+	}
+
+	relationType, err := loadRelationType(load, source, relation)
+	if err != nil {
+		return nil, err
+	}
+
+	return relationType, checkSourceAllowed(source, relation, relationType)
 }
