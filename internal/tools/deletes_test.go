@@ -2,6 +2,10 @@ package tools_test
 
 import (
 	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -9,6 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jjmrocha/scio/internal/model"
+	"github.com/jjmrocha/scio/internal/storage"
+	"github.com/jjmrocha/scio/internal/uri"
 )
 
 func TestDelete(t *testing.T) {
@@ -188,6 +194,206 @@ func TestDelete(t *testing.T) {
 		require.NoError(t, err)
 		assert.ElementsMatch(t, expected, shop.Tags)
 	})
+}
+
+func TestConceptDelete(t *testing.T) {
+	toPolicy := model.RelationRef{Type: implementsURI, Target: policyURI}
+	openToPolicy := model.RelationRef{Type: "scio://relations/open", Target: "scio://contexts/payments/domains/rules/concepts/POLICY"}
+	toPayments := model.RelationRef{Type: "scio://relations/open", Target: paymentsURI}
+
+	t.Run("removes the concept and the relations to it", func(t *testing.T) {
+		// given
+		files := map[string]string{policyURI: policyFile(1)}
+		for _, tc := range tagCases() {
+			files[tc.address] = tc.relationFile(t, toPolicy, toPayments, openToPolicy)
+		}
+		server := mustPolicyServer(t, files)
+		// when
+		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "concept_delete", Arguments: deleteArguments(strings.Replace(policyURI, "policy", "Policy", 1), 3)})
+		// then
+		require.NoError(t, err)
+		require.False(t, result.IsError, mustResultText(t, result))
+		assert.JSONEq(t, `{"uri":"`+policyURI+`","deleted":true,"action":"deleted","updated_entities":["scio://contexts/shop","scio://contexts/shop/domains/pricing","`+discountURI+`"]}`, mustResultText(t, result))
+		assert.Equal(t, int32(1), server.wakeCount.Load())
+		for _, tc := range tagCases() {
+			assert.Equal(t, updatedFile(t, tc.relationFile(t, toPayments)), mustReadText(t, server, tc.address))
+		}
+		_, err = server.session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: policyURI})
+		assert.Error(t, err)
+		found := mustCallTool(t, server, "find_by_relation", map[string]any{"relation": "scio://relations/open", "target": paymentsURI})
+		for _, tc := range tagCases() {
+			assert.Contains(t, found, `"`+tc.address+`"`)
+		}
+	})
+
+	t.Run("concept that only points to itself", func(t *testing.T) {
+		// given
+		server := mustPolicyServer(t, map[string]string{
+			policyURI: mustReplace(t, policyFile(1), "version: 3\n", "version: 3\nrelations:\n    - type: "+implementsURI+"\n      target: "+policyURI+"\n"),
+		})
+		// when
+		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "concept_delete", Arguments: deleteArguments(policyURI, 3)})
+		// then
+		require.NoError(t, err)
+		require.False(t, result.IsError, mustResultText(t, result))
+		assert.JSONEq(t, `{"uri":"`+policyURI+`","deleted":true,"action":"deleted","updated_entities":[]}`, mustResultText(t, result))
+	})
+
+	t.Run("failure changes nothing", func(t *testing.T) {
+		tests := []struct {
+			name            string
+			schema          int
+			arguments       map[string]any
+			expectedCode    string
+			expectedDetails map[string]any
+		}{
+			{
+				name: "domain address", schema: 1, arguments: deleteArguments("scio://contexts/shop/domains/pricing", 3), expectedCode: "INVALID_URI_FORMAT",
+				expectedDetails: map[string]any{"uri": "scio://contexts/shop/domains/pricing", "expected_pattern": conceptPattern},
+			},
+			{
+				name: "unknown concept", schema: 1, arguments: deleteArguments(policyURI+"-2", 3), expectedCode: "NOT_FOUND",
+				expectedDetails: map[string]any{"entity_type": "concept", "uri": policyURI + "-2"},
+			},
+			{
+				name: "other version", schema: 1, arguments: deleteArguments(policyURI, 2), expectedCode: "VERSION_CONFLICT",
+				expectedDetails: map[string]any{"expected_version": float64(2), "current_version": float64(3), "entity_uri": policyURI},
+			},
+			{
+				name: "newer schema", schema: 2, arguments: deleteArguments(policyURI, 3), expectedCode: "SCHEMA_UNSUPPORTED",
+				expectedDetails: map[string]any{"schema": float64(2), "supported_versions": []any{float64(1)}},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				shop := tagCases()[0].relationFile(t, toPolicy)
+				server := mustPolicyServer(t, map[string]string{policyURI: policyFile(tc.schema), "scio://contexts/shop": shop})
+				// when
+				result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "concept_delete", Arguments: tc.arguments})
+				// then
+				require.NoError(t, err)
+				assert.True(t, result.IsError)
+				toolErr := mustToolError(t, result)
+				assert.Equal(t, tc.expectedCode, toolErr.ErrorCode)
+				assert.Equal(t, tc.expectedDetails, toolErr.Details)
+				assert.Equal(t, policyFile(tc.schema), mustReadText(t, server, policyURI))
+				assert.Equal(t, shop, mustReadText(t, server, "scio://contexts/shop"))
+				assert.Equal(t, int32(0), server.wakeCount.Load())
+			})
+		}
+	})
+
+	t.Run("names the other entity that cannot be changed", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			file     string
+			expected string
+		}{
+			{name: "newer schema", file: mustReplace(t, tagCases()[0].relationFile(t, toPolicy), "schema: 1\n", "schema: 2\n"), expected: "the file has schema 2, but the server supports only schema 1"},
+			{name: "broken header", file: "just text\n", expected: "failed to parse context file"},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				idx := mustIndex(t)
+				server := mustServer(t, idx)
+				mustAddTagFiles(t, idx, server, map[string]string{policyURI: policyFile(1)})
+				shop, err := uri.Parse("scio://contexts/shop")
+				require.NoError(t, err)
+				require.NoError(t, storage.SaveFile(server.rootDir, shop, []byte(tc.file)))
+				require.NoError(t, idx.AddEntities([]storage.EntityFile{{URI: shop, Name: "Shop", Path: storage.FilePath(shop), Relations: []model.RelationRef{toPolicy}}}))
+				// when
+				result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "concept_delete", Arguments: deleteArguments(policyURI, 3)})
+				// then
+				require.NoError(t, err)
+				assert.True(t, result.IsError)
+				text := mustResultText(t, result)
+				assert.True(t, strings.HasPrefix(text, "scio://contexts/shop has a relation to "+policyURI+" and cannot be changed: "+tc.expected), text)
+				assert.Equal(t, policyFile(1), mustReadText(t, server, policyURI))
+				assert.Equal(t, int32(0), server.wakeCount.Load())
+			})
+		}
+	})
+
+	t.Run("no relation to a concept that is deleted at the same time remains", func(t *testing.T) {
+		// given
+		const count = 8
+		server := mustRelationSearchServer(t)
+		address := func(i int) string { return fmt.Sprintf("scio://contexts/shop/domains/pricing/concepts/target-%d", i) }
+		for i := range count {
+			mustCallTool(t, server, "concept_create", entityArguments(address(i), "Target"))
+		}
+		call := func(tool string, arguments map[string]any, done chan<- string) {
+			result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: arguments})
+			if err != nil {
+				done <- err.Error()
+				return
+			}
+			if result.IsError {
+				done <- mustToolError(t, result).ErrorCode
+				return
+			}
+			done <- ""
+		}
+		added, deleted := make(chan string, count), make(chan string, count)
+		// when
+		for i := range count {
+			go call("context_add_relation", relationLinkArguments("scio://contexts/shop", map[string]any{"target": address(i)}), added)
+			go call("concept_delete", deleteArguments(address(i), 1), deleted)
+		}
+		// then
+		for range count {
+			assert.Empty(t, <-deleted)
+			assert.Contains(t, []string{"", "TARGET_NOT_FOUND"}, <-added)
+		}
+		shop, err := model.ParseContext(mustReadText(t, server, "scio://contexts/shop"))
+		require.NoError(t, err)
+		assert.Equal(t, []model.RelationRef{{Type: implementsURI, Target: paymentsURI}}, shop.Relations)
+	})
+}
+
+const policyURI = "scio://contexts/payments/domains/rules/concepts/policy"
+
+func policyFile(schema int) string {
+	return fmt.Sprintf("---\nentity: concept\nschema: %d\nuri: %s\nname: Policy\nversion: 3\n---\nText.\n", schema, policyURI)
+}
+
+// mustPolicyServer records the relations of the files in the index, as the first-start scan does.
+func mustPolicyServer(t testing.TB, files map[string]string) *testServer {
+	t.Helper()
+	all := relationFiles("context")
+	for address, content := range all {
+		if !strings.Contains(content, "\nuri: ") {
+			all[address] = mustReplace(t, content, "---\nentity", "---\nuri: "+address+"\nname: The Name\nentity")
+		}
+	}
+	maps.Copy(all, files)
+	idx := mustIndex(t)
+	server := mustServer(t, idx)
+	for address, content := range all {
+		u, err := uri.Parse(address)
+		if err != nil {
+			t.Fatalf("uri.Parse(%q): unexpected error: %v", address, err)
+		}
+		fileName := storage.FileName(server.rootDir, u)
+		if err := os.MkdirAll(filepath.Dir(fileName), 0o750); err != nil {
+			t.Fatalf("creating the folder of %s: unexpected error: %v", address, err)
+		}
+		if err := os.WriteFile(fileName, []byte(content), 0o600); err != nil {
+			t.Fatalf("writing %s: unexpected error: %v", address, err)
+		}
+	}
+	entities, err := storage.ScanEntities(server.rootDir)
+	if err != nil {
+		t.Fatalf("ScanEntities: unexpected error: %v", err)
+	}
+	if err := idx.AddEntities(entities); err != nil {
+		t.Fatalf("AddEntities: unexpected error: %v", err)
+	}
+	return server
 }
 
 type deleteCase struct {

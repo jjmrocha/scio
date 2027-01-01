@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jjmrocha/go-algo/fn"
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
 
 	"github.com/jjmrocha/scio/internal/model"
@@ -246,28 +247,7 @@ func (i *Index) UpdateEntity(
 		return err
 	}
 
-	_, err = tx.ExecContext(ctx, "UPDATE entities SET name = ? WHERE uri = ?", nullableName(update.Name), u.Raw)
-	if err != nil {
-		return fmt.Errorf("failed to update %s: %w", u, err)
-	}
-
-	if _, err = tx.ExecContext(ctx, "DELETE FROM entity_tags WHERE entity_uri = ?", u.Raw); err != nil {
-		return fmt.Errorf("failed to clear the tags of %s: %w", u, err)
-	}
-
-	if err = insertTags(tx, u.Raw, update.Tags); err != nil {
-		return err
-	}
-
-	if _, err = tx.ExecContext(ctx, "DELETE FROM entity_relations WHERE source_uri = ?", u.Raw); err != nil {
-		return fmt.Errorf("failed to clear the relations of %s: %w", u, err)
-	}
-
-	if err = insertRelations(tx, u.Raw, update.Relations); err != nil {
-		return err
-	}
-
-	if err = queueWrite(ctx, tx, u, update.Content); err != nil {
+	if err = saveState(ctx, tx, u, update); err != nil {
 		return err
 	}
 
@@ -276,6 +256,31 @@ func (i *Index) UpdateEntity(
 	}
 
 	return nil
+}
+
+func saveState(ctx context.Context, tx *sql.Tx, u *uri.URI, state EntityState) error {
+	_, err := tx.ExecContext(ctx, "UPDATE entities SET name = ? WHERE uri = ?", nullableName(state.Name), u.Raw)
+	if err != nil {
+		return fmt.Errorf("failed to update %s: %w", u, err)
+	}
+
+	if _, err = tx.ExecContext(ctx, "DELETE FROM entity_tags WHERE entity_uri = ?", u.Raw); err != nil {
+		return fmt.Errorf("failed to clear the tags of %s: %w", u, err)
+	}
+
+	if err = insertTags(tx, u.Raw, state.Tags); err != nil {
+		return err
+	}
+
+	if _, err = tx.ExecContext(ctx, "DELETE FROM entity_relations WHERE source_uri = ?", u.Raw); err != nil {
+		return fmt.Errorf("failed to clear the relations of %s: %w", u, err)
+	}
+
+	if err = insertRelations(tx, u.Raw, state.Relations); err != nil {
+		return err
+	}
+
+	return queueWrite(ctx, tx, u, state.Content)
 }
 
 const maxUsageExamples = 10
@@ -382,6 +387,117 @@ func findUsage(ctx context.Context, tx *sql.Tx, u *uri.URI) error {
 	}
 
 	return nil
+}
+
+// DeleteKnowledge deletes a concept and the relations that point to it. It returns the addresses of
+// the entities that had such a relation. unlink returns the state of one of them without those relations.
+// It holds the write lock while readFile, check and unlink run, so they must not call the index.
+func (i *Index) DeleteKnowledge(
+	ctx context.Context,
+	u *uri.URI,
+	readFile func(u *uri.URI) ([]byte, error),
+	check func(current []byte) error,
+	unlink func(source *uri.URI, current []byte) (EntityState, error),
+) ([]string, error) {
+	if u.Entity != model.EntityTypeConcept {
+		return nil, fmt.Errorf("a %s cannot be deleted", u.Entity)
+	}
+
+	tx, err := i.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to start a transaction: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	current, err := currentContent(ctx, tx, u, readFile)
+	if err != nil {
+		return nil, err
+	}
+
+	if err = check(current); err != nil {
+		return nil, err
+	}
+
+	referrers, err := findReferrers(ctx, tx, u)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, source := range referrers {
+		if err = unlinkEntity(ctx, tx, source, readFile, unlink); err != nil {
+			return nil, fmt.Errorf("%s has a relation to %s and cannot be changed: %w", source, u, err)
+		}
+	}
+
+	if err = removeEntity(ctx, tx, u); err != nil {
+		return nil, err
+	}
+
+	if err = tx.Commit(); err != nil {
+		return nil, fmt.Errorf("failed to delete %s: %w", u, err)
+	}
+
+	return fn.Map(referrers, func(source *uri.URI) string { return source.Raw }), nil
+}
+
+// findReferrers returns the other contexts, domains and concepts with a relation to u, ordered by address.
+func findReferrers(ctx context.Context, tx *sql.Tx, u *uri.URI) ([]*uri.URI, error) {
+	// CROSS JOIN makes SQLite start from the relations. Otherwise it can read every entity.
+	rows, err := tx.QueryContext(ctx, `
+SELECT DISTINCT uri
+FROM entity_relations
+CROSS JOIN entities ON uri = source_uri
+WHERE target_uri = ?1 AND source_uri <> ?1 AND entity_type IN ('context', 'domain', 'concept')
+ORDER BY uri`, u.Raw)
+	if err != nil {
+		return nil, fmt.Errorf("failed to look for relations to %s: %w", u, err)
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	var referrers []*uri.URI
+
+	for rows.Next() {
+		var address string
+
+		if err := rows.Scan(&address); err != nil {
+			return nil, fmt.Errorf("failed to read a relation to %s: %w", u, err)
+		}
+
+		source, err := uri.Parse(address)
+		if err != nil {
+			return nil, err
+		}
+
+		referrers = append(referrers, source)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to look for relations to %s: %w", u, err)
+	}
+
+	return referrers, nil
+}
+
+func unlinkEntity(
+	ctx context.Context,
+	tx *sql.Tx,
+	source *uri.URI,
+	readFile func(u *uri.URI) ([]byte, error),
+	unlink func(source *uri.URI, current []byte) (EntityState, error),
+) error {
+	current, err := currentContent(ctx, tx, source, readFile)
+	if err != nil {
+		return err
+	}
+
+	state, err := unlink(source, current)
+	if err != nil {
+		return err
+	}
+
+	return saveState(ctx, tx, source, state)
 }
 
 func removeEntity(ctx context.Context, tx *sql.Tx, u *uri.URI) error {

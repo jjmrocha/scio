@@ -802,6 +802,7 @@ func TestRegister(t *testing.T) {
 
 		"tag_delete":      "Delete Tag",
 		"relation_delete": "Delete Relation Type",
+		"concept_delete":  "Delete Concept",
 
 		"concept_add_source":    "Add Source",
 		"concept_remove_source": "Remove Source",
@@ -828,6 +829,7 @@ func TestRegister(t *testing.T) {
 	destructive := map[string]bool{
 		"tag_delete":              true,
 		"relation_delete":         true,
+		"concept_delete":          true,
 		"concept_remove_source":   true,
 		"context_remove_tag":      true,
 		"domain_remove_tag":       true,

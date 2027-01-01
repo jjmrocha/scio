@@ -1042,6 +1042,139 @@ func TestDeleteEntity(t *testing.T) {
 	})
 }
 
+func TestDeleteKnowledge(t *testing.T) {
+	const policy, uses, bank = "scio://contexts/shop/domains/rules/concepts/policy", "scio://relations/uses", "scio://contexts/bank"
+	toPolicy := model.RelationRef{Type: uses, Target: policy}
+	toBank := model.RelationRef{Type: uses, Target: bank}
+	file := func(t *testing.T, address, name string, tags []string, relations ...model.RelationRef) storage.EntityFile {
+		t.Helper()
+		u := mustParseURI(t, address)
+		return storage.EntityFile{URI: u, Name: name, Path: storage.FilePath(u), Tags: tags, Relations: relations}
+	}
+	accept := func([]byte) error { return nil }
+	unlink := func(source *uri.URI, current []byte) (index.EntityState, error) {
+		return index.EntityState{Name: "New", Tags: []string{"scio://tags/kept"}, Relations: []model.RelationRef{toBank}, Content: []byte("new of " + source.Raw + ", was " + string(current))}, nil
+	}
+
+	t.Run("removes the concept and changes each entity that points to it once", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddEntities(t, idx,
+			file(t, policy, "Policy", []string{"scio://tags/kept"}, toPolicy, toBank),
+			file(t, "scio://contexts/shop", "Shop", nil, toPolicy, toBank, model.RelationRef{Type: "scio://relations/owns", Target: policy}),
+			file(t, bank, "Bank", nil, toPolicy),
+			file(t, "scio://contexts/mall", "Mall", nil, toBank),
+			file(t, "scio://tags/by-hand", "", nil, toPolicy),
+		)
+		mustAddPendingWrite(t, path, bank, "pending")
+		// when
+		result, err := idx.DeleteKnowledge(t.Context(), mustParseURI(t, policy), readText("file"), accept, unlink)
+		// then
+		assert.NoError(t, err)
+		assert.Equal(t, []string{bank, "scio://contexts/shop"}, result)
+		assert.Equal(t, 4, mustCountRows(t, path, "entities"))
+		assert.Equal(t, []tagRow{{bank, "scio://tags/kept"}, {"scio://contexts/shop", "scio://tags/kept"}}, mustTagRows(t, path))
+		assert.Equal(t, []relationRow{
+			{bank, uses, bank}, {"scio://contexts/mall", uses, bank}, {"scio://contexts/shop", uses, bank}, {"scio://tags/by-hand", uses, policy},
+		}, mustRelationRows(t, path))
+		text := func(s string) sql.NullString { return sql.NullString{String: s, Valid: true} }
+		assert.ElementsMatch(t, []outboxRow{
+			{uri: bank, path: "contexts/bank/context.md", operation: "write", content: text("new of " + bank + ", was pending")},
+			{uri: "scio://contexts/shop", path: "contexts/shop/context.md", operation: "write", content: text("new of scio://contexts/shop, was file")},
+			{uri: policy, path: "contexts/shop/domains/rules/policy.md", operation: "delete"},
+		}, mustOutboxRows(t, path))
+	})
+
+	t.Run("nothing points to the concept", func(t *testing.T) {
+		// given
+		idx := mustOpen(t, ":memory:")
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddEntities(t, idx, file(t, policy, "Policy", nil, toPolicy))
+		// when
+		result, err := idx.DeleteKnowledge(t.Context(), mustParseURI(t, policy), readText("file"), accept, unlink)
+		// then
+		assert.NoError(t, err)
+		assert.Equal(t, []string{}, result)
+	})
+
+	t.Run("failure changes nothing", func(t *testing.T) {
+		errRefused := errors.New("refused")
+		failAt := func(address string) func(*uri.URI, []byte) (index.EntityState, error) {
+			return func(source *uri.URI, current []byte) (index.EntityState, error) {
+				if source.Raw == address {
+					return index.EntityState{}, errRefused
+				}
+				return unlink(source, current)
+			}
+		}
+		readFailAt := func(address string) func(*uri.URI) ([]byte, error) {
+			return func(u *uri.URI) ([]byte, error) {
+				if u.Raw == address {
+					return nil, errRefused
+				}
+				return []byte("file"), nil
+			}
+		}
+
+		tests := []struct {
+			name         string
+			rawURI       string
+			readFile     func(*uri.URI) ([]byte, error)
+			check        func([]byte) error
+			unlink       func(*uri.URI, []byte) (index.EntityState, error)
+			expected     error
+			expectedText string
+		}{
+			{name: "unknown address", rawURI: policy + "-2", readFile: readText("file"), check: accept, unlink: unlink, expected: index.ErrNotFound},
+			{name: "refused by the check", rawURI: policy, readFile: readText("file"), check: func([]byte) error { return errRefused }, unlink: unlink, expected: errRefused},
+			{name: "last entity cannot be changed", rawURI: policy, readFile: readText("file"), check: accept, unlink: failAt("scio://contexts/shop"), expected: errRefused, expectedText: "scio://contexts/shop has a relation to " + policy},
+			{name: "last entity cannot be read", rawURI: policy, readFile: readFailAt("scio://contexts/shop"), check: accept, unlink: unlink, expected: errRefused, expectedText: "scio://contexts/shop has a relation to " + policy},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				path := filepath.Join(t.TempDir(), "knowledge.db")
+				idx := mustOpen(t, path)
+				t.Cleanup(func() { _ = idx.Close() })
+				mustAddEntities(t, idx, file(t, policy, "Policy", nil), file(t, bank, "Bank", nil, toPolicy), file(t, "scio://contexts/shop", "Shop", nil, toPolicy))
+				// when
+				result, err := idx.DeleteKnowledge(t.Context(), mustParseURI(t, tc.rawURI), tc.readFile, tc.check, tc.unlink)
+				// then
+				assert.ErrorIs(t, err, tc.expected)
+				assert.ErrorContains(t, err, tc.expectedText)
+				assert.Nil(t, result)
+				assert.Equal(t, 3, mustCountRows(t, path, "entities"))
+				assert.Equal(t, []relationRow{{bank, uses, policy}, {"scio://contexts/shop", uses, policy}}, mustRelationRows(t, path))
+				assert.Empty(t, mustOutboxRows(t, path))
+			})
+		}
+	})
+
+	t.Run("context is refused", func(t *testing.T) {
+		// given
+		idx := mustOpen(t, ":memory:")
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddEntities(t, idx, file(t, bank, "Bank", nil))
+		// when
+		_, err := idx.DeleteKnowledge(t.Context(), mustParseURI(t, bank), readText("file"), accept, unlink)
+		// then
+		assert.EqualError(t, err, "a context cannot be deleted")
+	})
+
+	t.Run("closed index", func(t *testing.T) {
+		// given
+		idx := mustOpen(t, ":memory:")
+		require.NoError(t, idx.Close())
+		// when
+		_, err := idx.DeleteKnowledge(t.Context(), mustParseURI(t, policy), readText("file"), accept, unlink)
+		// then
+		assert.ErrorContains(t, err, "database is closed")
+	})
+}
+
 func TestEntityPath(t *testing.T) {
 	t.Run("indexed address returns its path", func(t *testing.T) {
 		// given

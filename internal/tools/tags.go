@@ -195,19 +195,26 @@ func (h *handlers) changeKnowledge(
 			return index.EntityState{}, err
 		}
 
-		*entity.version++
-		*entity.lastUpdate = h.timestamp()
+		state, err := h.nextState(entity)
 		version = *entity.version
 
-		content, err := entity.encode()
-
-		return index.EntityState{Name: entity.name, Tags: *entity.tags, Relations: *entity.relations, Content: []byte(content)}, err
+		return state, err
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 
 	return actionResult(u, version, action)
+}
+
+// nextState raises the version of a changed entity by one, and renders it.
+func (h *handlers) nextState(entity *knowledgeEntity) (index.EntityState, error) {
+	*entity.version++
+	*entity.lastUpdate = h.timestamp()
+
+	content, err := entity.encode()
+
+	return index.EntityState{Name: entity.name, Tags: *entity.tags, Relations: *entity.relations, Content: []byte(content)}, err
 }
 
 // knowledgeEntity points into a parsed context, domain or concept, so encode sees the changes.
