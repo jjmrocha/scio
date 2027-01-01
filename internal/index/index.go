@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jjmrocha/go-algo/fn"
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
@@ -700,6 +701,8 @@ type PendingFile struct {
 	Content []byte
 }
 
+// FlushOutbox pauses between two changes for as long as it held the write lock.
+// Without the pause, other writers rarely get the lock until the outbox is empty.
 func (i *Index) FlushOutbox(ctx context.Context, apply func(PendingFile) error) error {
 	pending, err := i.pendingAddresses()
 	if err != nil {
@@ -708,17 +711,29 @@ func (i *Index) FlushOutbox(ctx context.Context, apply func(PendingFile) error) 
 
 	var failures []error
 
-	for _, address := range pending {
+	for n, address := range pending {
 		if ctx.Err() != nil {
 			break
 		}
 
-		if err := i.flushEntry(address, apply); err != nil {
+		held, err := i.flushEntry(address, apply)
+		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", address, err))
+		}
+
+		if n < len(pending)-1 {
+			pause(ctx, held)
 		}
 	}
 
 	return errors.Join(failures...)
+}
+
+func pause(ctx context.Context, duration time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(duration):
+	}
 }
 
 func (i *Index) pendingAddresses() ([]string, error) {
@@ -750,28 +765,34 @@ func (i *Index) pendingAddresses() ([]string, error) {
 
 // flushEntry holds the write lock while apply runs. Without it, another process
 // could write a newer version that this one then overwrites.
-func (i *Index) flushEntry(address string, apply func(PendingFile) error) error {
+// It returns how long it held the lock.
+func (i *Index) flushEntry(address string, apply func(PendingFile) error) (held time.Duration, err error) {
 	tx, err := i.db.Begin()
 	if err != nil {
-		return fmt.Errorf("failed to start a transaction: %w", err)
+		return 0, fmt.Errorf("failed to start a transaction: %w", err)
 	}
 
-	defer func() { _ = tx.Rollback() }()
+	locked := time.Now()
+
+	defer func() {
+		_ = tx.Rollback()
+		held = time.Since(locked)
+	}()
 
 	file, found, err := readPendingFile(tx, address)
 	if err != nil || !found {
-		return err
+		return 0, err
 	}
 
-	if err := apply(file); err != nil {
-		return err
+	if err = apply(file); err != nil {
+		return 0, err
 	}
 
-	if _, err := tx.Exec("DELETE FROM outbox WHERE entity_uri = ?", address); err != nil {
-		return fmt.Errorf("failed to remove the outbox entry: %w", err)
+	if _, err = tx.Exec("DELETE FROM outbox WHERE entity_uri = ?", address); err != nil {
+		return 0, fmt.Errorf("failed to remove the outbox entry: %w", err)
 	}
 
-	return tx.Commit()
+	return 0, tx.Commit()
 }
 
 func readPendingFile(tx *sql.Tx, address string) (PendingFile, bool, error) {

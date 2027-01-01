@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1328,6 +1329,82 @@ func mustParseCollection(t testing.TB, raw string) *uri.Collection {
 }
 
 func TestFlushOutbox(t *testing.T) {
+	t.Run("another connection can write while many slow files are written", func(t *testing.T) {
+		// given
+		const count = 100
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		first := mustOpen(t, path)
+		t.Cleanup(func() { _ = first.Close() })
+		second := mustOpen(t, path)
+		t.Cleanup(func() { _ = second.Close() })
+		for n := range count {
+			u := mustParseURI(t, fmt.Sprintf("scio://tags/tag-%d", n))
+			require.NoError(t, first.CreateEntity(t.Context(), u, index.EntityState{Content: []byte("A tag.\n")}, nil, nil))
+		}
+		shop := mustParseURI(t, "scio://contexts/shop")
+		var applied atomic.Int32
+		started := make(chan struct{})
+		apply := func(index.PendingFile) error {
+			if applied.Add(1) == 1 {
+				close(started)
+			}
+			time.Sleep(10 * time.Millisecond)
+			return nil
+		}
+		done := make(chan error, 1)
+		go func() { done <- first.FlushOutbox(t.Context(), apply) }()
+		<-started
+		// when
+		err := second.CreateEntity(t.Context(), shop, index.EntityState{Name: "Shop", Content: []byte("Shop.\n")}, nil, nil)
+		// then
+		assert.NoError(t, err)
+		assert.Less(t, applied.Load(), int32(count))
+		assert.NoError(t, <-done)
+		assert.Equal(t, []string{"scio://contexts/shop"}, mustPendingAddresses(t, path))
+	})
+
+	t.Run("cancelled context ends the pause after a slow file", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddPendingWrite(t, path, "scio://tags/critical", "First.")
+		mustAddPendingWrite(t, path, "scio://tags/rule", "Second.")
+		ctx, cancel := context.WithCancel(t.Context())
+		var written time.Time
+		apply := func(index.PendingFile) error {
+			time.Sleep(500 * time.Millisecond)
+			cancel()
+			written = time.Now()
+			return nil
+		}
+		// when
+		err := idx.FlushOutbox(ctx, apply)
+		// then
+		assert.NoError(t, err)
+		assert.Less(t, time.Since(written), 300*time.Millisecond)
+		assert.Equal(t, []string{"scio://tags/rule"}, mustPendingAddresses(t, path))
+	})
+
+	t.Run("no pause after the last file", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddPendingWrite(t, path, "scio://tags/critical", "First.")
+		var written time.Time
+		apply := func(index.PendingFile) error {
+			time.Sleep(500 * time.Millisecond)
+			written = time.Now()
+			return nil
+		}
+		// when
+		err := idx.FlushOutbox(t.Context(), apply)
+		// then
+		assert.NoError(t, err)
+		assert.Less(t, time.Since(written), 300*time.Millisecond)
+	})
+
 	t.Run("applies each entry and removes it", func(t *testing.T) {
 		// given
 		path := filepath.Join(t.TempDir(), "knowledge.db")
