@@ -213,8 +213,13 @@ func TagTypeMismatch(entity *uri.URI, tag string, allowed []string) *AppError {
 }
 
 func ScopeViolation(entity *uri.URI, tag string) *AppError {
+	problem := fmt.Sprintf("%s belongs to another context than %s", tag, entity.Raw)
+	if entity.Entity == model.EntityTypeTag && entity.Context == nil {
+		problem = fmt.Sprintf("%s belongs to a context, but %s is global", tag, entity.Raw)
+	}
+
 	return &AppError{
-		Message:   fmt.Sprintf("%s belongs to another context than %s", tag, entity.Raw),
+		Message:   problem,
 		ErrorCode: ErrScopeViolation,
 		Details: map[string]any{
 			"tag_or_relation_uri": tag,

@@ -269,7 +269,7 @@ func inScope(u, tagOrRelation *uri.URI) bool {
 		return u.Slug == *tagOrRelation.Context
 	}
 
-	return *u.Context == *tagOrRelation.Context
+	return u.Context != nil && *u.Context == *tagOrRelation.Context
 }
 
 var errRepeatedTag = errors.New("the list has this tag more than once")
@@ -310,21 +310,8 @@ func checkListedTag(load index.LoadFunc, u *uri.URI, raw string, seen sets.Set[s
 }
 
 func checkTagAllowed(load index.LoadFunc, u, tagURI *uri.URI) error {
-	content, err := load(tagURI)
-	if errors.Is(err, index.ErrNotFound) {
-		return outputs.TagNotFound(u, tagURI.Raw)
-	}
-
+	tag, err := loadTag(load, u, tagURI)
 	if err != nil {
-		return err
-	}
-
-	tag, err := model.ParseTag(string(content))
-	if err != nil {
-		return err
-	}
-
-	if err = checkRevision(tagURI, tag.Schema, tag.Version, nil); err != nil {
 		return err
 	}
 
@@ -333,4 +320,95 @@ func checkTagAllowed(load index.LoadFunc, u, tagURI *uri.URI) error {
 	}
 
 	return nil
+}
+
+func loadTag(load index.LoadFunc, u, tagURI *uri.URI) (*model.Tag, error) {
+	content, err := load(tagURI)
+	if errors.Is(err, index.ErrNotFound) {
+		return nil, outputs.TagNotFound(u, tagURI.Raw)
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	tag, err := model.ParseTag(string(content))
+	if err != nil {
+		return nil, err
+	}
+
+	if err = checkRevision(tagURI, tag.Schema, tag.Version, nil); err != nil {
+		return nil, err
+	}
+
+	return tag, nil
+}
+
+// linkBroader returns the tags above the new tag u, with u in their narrower list.
+// It reports every wrong address in one error.
+func (h *handlers) linkBroader(load index.LoadFunc, u *uri.URI, broader []string) ([]index.EntityChange, error) {
+	var failed []outputs.FailedItem
+	var changes []index.EntityChange
+
+	seen := sets.New[string]()
+
+	for _, raw := range broader {
+		change, linkErr := h.linkOneBroader(load, u, raw, seen)
+
+		var err error
+		if failed, err = appendFailure(failed, itemBroader, raw, linkErr); err != nil {
+			return nil, err
+		}
+
+		changes = append(changes, change)
+	}
+
+	if len(failed) > 0 {
+		return nil, outputs.BatchValidationFailed(u, failed)
+	}
+
+	return changes, nil
+}
+
+func (h *handlers) linkOneBroader(load index.LoadFunc, u *uri.URI, raw string, seen sets.Set[string]) (index.EntityChange, error) {
+	above, err := parseAddress(raw, tagAddress)
+	if err != nil {
+		return index.EntityChange{}, err
+	}
+
+	if above.Raw == u.Raw {
+		return index.EntityChange{}, outputs.ValidationFailed(itemBroader, raw, "must not be the tag itself")
+	}
+
+	if seen.Contains(above.Raw) {
+		return index.EntityChange{}, errRepeatedTag
+	}
+
+	seen.Add(above.Raw)
+
+	if !inScope(u, above) {
+		return index.EntityChange{}, outputs.ScopeViolation(u, above.Raw)
+	}
+
+	tag, err := loadTag(load, u, above)
+	if err != nil {
+		return index.EntityChange{}, err
+	}
+
+	tag.Narrower = withAddress(tag.Narrower, u.Raw)
+	tag.Version++
+	tag.LastUpdate = h.timestamp()
+
+	content, err := model.EncodeTag(tag)
+
+	return index.EntityChange{URI: above, State: index.EntityState{Content: []byte(content)}}, err
+}
+
+// withAddress adds address at the end, unless the list has it already, which only an edit by hand can cause.
+func withAddress(list []string, address string) []string {
+	if slices.ContainsFunc(list, func(item string) bool { return strings.EqualFold(item, address) }) {
+		return list
+	}
+
+	return append(list, address)
 }

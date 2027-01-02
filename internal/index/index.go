@@ -144,14 +144,15 @@ var ErrAlreadyExists = errors.New("entity already exists")
 var ErrParentNotFound = errors.New("parent entity not found")
 
 // CreateEntity holds the write lock while readFile and check run, so they must not call the index.
-// check runs once the address is free and the parent exists. It can read other entities with load.
+// check runs once the address is free and the parent exists. It can read other entities with load,
+// and returns the other entities that change with this one. They are saved in the same transaction.
 // A nil check means that there is nothing to check.
 func (i *Index) CreateEntity(
 	ctx context.Context,
 	u *uri.URI,
 	entity EntityState,
 	readFile func(u *uri.URI) ([]byte, error),
-	check func(load LoadFunc) error,
+	check func(load LoadFunc) ([]EntityChange, error),
 ) error {
 	tx, err := i.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -180,12 +181,14 @@ func (i *Index) CreateEntity(
 		}
 	}
 
+	var changes []EntityChange
+
 	if check != nil {
 		load := func(u *uri.URI) ([]byte, error) {
 			return currentContent(ctx, tx, u, readFile)
 		}
 
-		if err = check(load); err != nil {
+		if changes, err = check(load); err != nil {
 			return err
 		}
 	}
@@ -197,6 +200,12 @@ func (i *Index) CreateEntity(
 
 	if err = queueWrite(ctx, tx, u, entity.Content); err != nil {
 		return err
+	}
+
+	for _, change := range changes {
+		if err = saveState(ctx, tx, change.URI, change.State); err != nil {
+			return err
+		}
 	}
 
 	if err = tx.Commit(); err != nil {
@@ -217,6 +226,12 @@ type EntityState struct {
 	Tags      []string
 	Relations []model.RelationRef
 	Content   []byte
+}
+
+// EntityChange is an existing entity and its new state.
+type EntityChange struct {
+	URI   *uri.URI
+	State EntityState
 }
 
 // UpdateEntity holds the write lock while readFile and change run, so they must not call the index.

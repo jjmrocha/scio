@@ -322,6 +322,29 @@ func TestConstructors(t *testing.T) {
 	}
 }
 
+func TestScopeViolation(t *testing.T) {
+	tests := []struct {
+		name     string
+		entity   string
+		expected string
+	}{
+		{name: "context", entity: "scio://contexts/shop", expected: "scio://contexts/bank/tags/critical belongs to another context than scio://contexts/shop"},
+		{name: "tag of a context", entity: "scio://contexts/shop/tags/local", expected: "scio://contexts/bank/tags/critical belongs to another context than scio://contexts/shop/tags/local"},
+		{name: "global tag", entity: "scio://tags/rule", expected: "scio://contexts/bank/tags/critical belongs to a context, but scio://tags/rule is global"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// given
+			entity := mustParseURI(t, tc.entity)
+			// when
+			result := outputs.ScopeViolation(entity, "scio://contexts/bank/tags/critical")
+			// then
+			assert.Equal(t, tc.expected, result.Message)
+		})
+	}
+}
+
 func TestConfirmationRequired(t *testing.T) {
 	// given
 	shop := mustParseURI(t, "scio://contexts/shop")

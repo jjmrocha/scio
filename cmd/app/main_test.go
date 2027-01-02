@@ -476,6 +476,29 @@ func TestRun(t *testing.T) {
 		assert.NoError(t, <-done)
 	})
 
+	t.Run("link between two tags is written to both files", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		done := startRun(t.Context(), root, serverTransport)
+		session := mustConnect(t, clientTransport)
+		mustCallTool(t, session, "tag_create", map[string]any{"uri": "scio://tags/rule", "description": "Any rule.", "allowed-entities": []string{}})
+		// when
+		mustCallTool(t, session, "tag_create", map[string]any{
+			"uri": "scio://tags/pricing-rule", "description": "A rule about prices.", "allowed-entities": []string{}, "broader": []string{"scio://tags/rule"},
+		})
+		// then
+		assert.Eventually(t, func() bool {
+			rule, ruleErr := os.ReadFile(filepath.Join(root, "tags", "rule.md"))
+			pricing, pricingErr := os.ReadFile(filepath.Join(root, "tags", "pricing-rule.md"))
+			return ruleErr == nil && pricingErr == nil &&
+				strings.Contains(string(rule), "\nversion: 2\n") && strings.Contains(string(rule), "\nnarrower:\n    - scio://tags/pricing-rule\n") &&
+				strings.Contains(string(pricing), "\nbroader:\n    - scio://tags/rule\n")
+		}, 5*time.Second, 10*time.Millisecond)
+		require.NoError(t, session.Close())
+		assert.NoError(t, <-done)
+	})
+
 	t.Run("folder of a deleted context is removed", func(t *testing.T) {
 		// given
 		root := t.TempDir()

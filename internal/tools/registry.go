@@ -23,6 +23,8 @@ var tagCreateTool = &mcp.Tool{
 	Title: "Create Tag",
 	Description: "Creates a tag, either global or inside an existing context. " +
 		"The uri is its permanent address, such as scio://tags/critical or scio://contexts/ecommerce/tags/local-tag. " +
+		"broader places the tag below more general tags. Each of them lists the new tag in narrower, and gets a new version. " +
+		"When a tag in broader is not valid, nothing is created, and the error lists every item to fix. " +
 		"Returns the created tag as Markdown with a YAML header.",
 	Annotations: &mcp.ToolAnnotations{
 		DestructiveHint: new(false),
@@ -34,6 +36,7 @@ type tagCreateInput struct {
 	URI             string   `json:"uri" jsonschema:"the tag address, such as scio://tags/critical (global) or scio://contexts/ecommerce/tags/local-tag (inside a context)"`
 	Description     string   `json:"description" jsonschema:"what the tag means and when to apply it"`
 	AllowedEntities []string `json:"allowed-entities" jsonschema:"the entity types the tag may be applied to: context, domain and concept. An empty list allows all three."`
+	Broader         []string `json:"broader,omitempty" jsonschema:"the full addresses of existing, more general tags, such as scio://tags/rule. A global tag allows only global tags here. A tag inside a context also allows tags of the same context."`
 }
 
 func (h *handlers) tagCreate(ctx context.Context, _ *mcp.CallToolRequest, in tagCreateInput) (*mcp.CallToolResult, any, error) {
@@ -62,13 +65,16 @@ func (h *handlers) tagCreate(ctx context.Context, _ *mcp.CallToolRequest, in tag
 		Created:         timestamp,
 		LastUpdate:      timestamp,
 		AllowedEntities: allowed,
+		Broader:         fn.Map(in.Broader, strings.ToLower),
 		Body:            body,
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 
-	return h.createEntity(ctx, u, index.EntityState{Content: []byte(content)}, nil)
+	return h.createEntity(ctx, u, index.EntityState{Content: []byte(content)}, func(load index.LoadFunc) ([]index.EntityChange, error) {
+		return h.linkBroader(load, u, in.Broader)
+	})
 }
 
 var relationCreateTool = &mcp.Tool{
@@ -314,27 +320,28 @@ const (
 	itemRelationType   = "relation_type"
 	itemRelationTarget = "relation_target"
 	itemSource         = "source"
+	itemBroader        = "broader"
 )
 
 // checkItems returns the check of all lists in a create call. It reports every wrong item in one error.
-func checkItems(u *uri.URI, in entityCreateInput, failedSources []outputs.FailedItem) func(load index.LoadFunc) error {
-	return func(load index.LoadFunc) error {
+func checkItems(u *uri.URI, in entityCreateInput, failedSources []outputs.FailedItem) func(load index.LoadFunc) ([]index.EntityChange, error) {
+	return func(load index.LoadFunc) ([]index.EntityChange, error) {
 		failed, err := checkTags(load, u, in.Tags)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		failedRelations, err := checkRelations(load, u, in.Relations)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		failed = slices.Concat(failed, failedRelations, failedSources)
 		if len(failed) > 0 {
-			return outputs.BatchValidationFailed(u, failed)
+			return nil, outputs.BatchValidationFailed(u, failed)
 		}
 
-		return nil
+		return nil, nil
 	}
 }
 
@@ -355,7 +362,7 @@ func (h *handlers) createEntity(
 	ctx context.Context,
 	u *uri.URI,
 	entity index.EntityState,
-	check func(load index.LoadFunc) error,
+	check func(load index.LoadFunc) ([]index.EntityChange, error),
 ) (*mcp.CallToolResult, any, error) {
 	if err := h.idx.CreateEntity(ctx, u, entity, h.readFile, check); err != nil {
 		switch {

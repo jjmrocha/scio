@@ -266,13 +266,13 @@ func TestCreateEntity(t *testing.T) {
 		addresses := mustParseURIs(t, []string{"scio://tags/critical", "scio://tags/rule", "scio://tags/unknown", "scio://contexts/shop"})
 		var loaded []string
 		var loadErrs []error
-		check := func(load index.LoadFunc) error {
+		check := func(load index.LoadFunc) ([]index.EntityChange, error) {
 			for _, u := range addresses {
 				content, err := load(u)
 				loaded = append(loaded, string(content))
 				loadErrs = append(loadErrs, err)
 			}
-			return nil
+			return nil, nil
 		}
 		// when
 		err := idx.CreateEntity(t.Context(), mustParseURI(t, "scio://contexts/shop"), index.EntityState{Name: "Shop"}, readText("from the file"), check)
@@ -280,6 +280,35 @@ func TestCreateEntity(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, []string{"from the file", "pending tag", "", ""}, loaded)
 		assert.Equal(t, []error{nil, nil, index.ErrNotFound, index.ErrNotFound}, loadErrs)
+	})
+
+	t.Run("saves the other entities that the check changed", func(t *testing.T) {
+		// given
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
+		t.Cleanup(func() { _ = idx.Close() })
+		mustAddEntities(t, idx,
+			storage.EntityFile{URI: mustParseURI(t, "scio://tags/rule"), Path: "tags/rule.md"},
+			storage.EntityFile{URI: mustParseURI(t, "scio://contexts/bank"), Name: "Bank", Path: "contexts/bank/context.md", Tags: []string{"scio://tags/old"}},
+		)
+		check := func(index.LoadFunc) ([]index.EntityChange, error) {
+			return []index.EntityChange{
+				{URI: mustParseURI(t, "scio://tags/rule"), State: index.EntityState{Content: []byte("new rule")}},
+				{URI: mustParseURI(t, "scio://contexts/bank"), State: index.EntityState{Name: "Bank", Tags: []string{"scio://tags/rule"}, Content: []byte("new bank")}},
+			}, nil
+		}
+		// when
+		err := idx.CreateEntity(t.Context(), mustParseURI(t, "scio://tags/pricing"), index.EntityState{Content: []byte("pricing")}, readText("text"), check)
+		// then
+		assert.NoError(t, err)
+		assert.Equal(t, 3, mustCountRows(t, path, "entities"))
+		assert.Equal(t, []tagRow{{"scio://contexts/bank", "scio://tags/rule"}}, mustTagRows(t, path))
+		text := func(s string) sql.NullString { return sql.NullString{String: s, Valid: true} }
+		assert.ElementsMatch(t, []outboxRow{
+			{uri: "scio://tags/pricing", path: "tags/pricing.md", operation: "write", content: text("pricing")},
+			{uri: "scio://tags/rule", path: "tags/rule.md", operation: "write", content: text("new rule")},
+			{uri: "scio://contexts/bank", path: "contexts/bank/context.md", operation: "write", content: text("new bank")},
+		}, mustOutboxRows(t, path))
 	})
 
 	t.Run("check runs last, and nothing is recorded when it fails", func(t *testing.T) {
@@ -305,9 +334,9 @@ func TestCreateEntity(t *testing.T) {
 				mustAddEntities(t, idx, storage.EntityFile{URI: mustParseURI(t, "scio://contexts/bank"), Name: "Bank", Path: "contexts/bank/context.md"})
 				state := index.EntityState{Name: "New", Tags: []string{"scio://tags/critical"}, Content: []byte("New.\n")}
 				checks := 0
-				check := func(index.LoadFunc) error {
+				check := func(index.LoadFunc) ([]index.EntityChange, error) {
 					checks++
-					return errCheck
+					return []index.EntityChange{{URI: mustParseURI(t, "scio://contexts/bank"), State: state}}, errCheck
 				}
 				// when
 				err := idx.CreateEntity(t.Context(), mustParseURI(t, tc.rawURI), state, readText("text"), check)
