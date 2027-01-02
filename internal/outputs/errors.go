@@ -357,6 +357,19 @@ func RelationInUse(relation *uri.URI, count int, examples []string) *AppError {
 	}
 }
 
+func ConfirmationRequired(domain *uri.URI, concepts int) *AppError {
+	return &AppError{
+		Message:   fmt.Sprintf("the domain %s was not deleted, because it is not empty (concepts: %d)", domain.Raw, concepts),
+		ErrorCode: ErrConfirmationRequired,
+		Details: map[string]any{
+			detailEntityURI:  domain.Raw,
+			"child_concepts": concepts,
+		},
+		SuggestedAction: fmt.Sprintf("Retry with confirm=true to delete %s and all its concepts", domain.Raw),
+		Recoverable:     true,
+	}
+}
+
 func ParentNotFound(child *uri.URI) *AppError {
 	parentURI, _ := child.ParentURI()
 

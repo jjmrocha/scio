@@ -390,17 +390,19 @@ func findUsage(ctx context.Context, tx *sql.Tx, u *uri.URI) error {
 	return nil
 }
 
-// DeleteKnowledge deletes a concept and the relations that point to it. It returns the addresses of
-// the entities that had such a relation. unlink returns the state of one of them without those relations.
+// DeleteKnowledge deletes a concept or a domain with everything inside it, and the relations from outside
+// that point to any of them. It returns the addresses of the entities that had such a relation.
+// check gets the entities inside u, and can refuse the delete.
+// unlink returns the state of an entity without the relations to u or to an address inside u.
 // It holds the write lock while readFile, check and unlink run, so they must not call the index.
 func (i *Index) DeleteKnowledge(
 	ctx context.Context,
 	u *uri.URI,
 	readFile func(u *uri.URI) ([]byte, error),
-	check func(current []byte) error,
+	check func(current []byte, inside []*uri.URI) error,
 	unlink func(source *uri.URI, current []byte) (EntityState, error),
 ) ([]string, error) {
-	if u.Entity != model.EntityTypeConcept {
+	if u.Entity != model.EntityTypeConcept && u.Entity != model.EntityTypeDomain {
 		return nil, fmt.Errorf("a %s cannot be deleted", u.Entity)
 	}
 
@@ -416,7 +418,12 @@ func (i *Index) DeleteKnowledge(
 		return nil, err
 	}
 
-	if err = check(current); err != nil {
+	inside, err := findInside(ctx, tx, u)
+	if err != nil {
+		return nil, err
+	}
+
+	if err = check(current, inside); err != nil {
 		return nil, err
 	}
 
@@ -431,8 +438,10 @@ func (i *Index) DeleteKnowledge(
 		}
 	}
 
-	if err = removeEntity(ctx, tx, u); err != nil {
-		return nil, err
+	for _, removed := range append(inside, u) {
+		if err = removeEntity(ctx, tx, removed); err != nil {
+			return nil, err
+		}
 	}
 
 	if err = tx.Commit(); err != nil {
@@ -442,43 +451,66 @@ func (i *Index) DeleteKnowledge(
 	return fn.Map(referrers, func(source *uri.URI) string { return source.Raw }), nil
 }
 
-// findReferrers returns the other contexts, domains and concepts with a relation to u, ordered by address.
+// findInside returns the entities inside u, ordered by address.
+// Their addresses start with u and a slash. '0' is the character after '/', and a range can use the database index.
+func findInside(ctx context.Context, tx *sql.Tx, u *uri.URI) ([]*uri.URI, error) {
+	inside, err := queryAddresses(ctx, tx, `
+SELECT uri
+FROM entities
+WHERE uri > ?1 || '/' AND uri < ?1 || '0'
+ORDER BY uri`, u.Raw)
+	if err != nil {
+		return nil, fmt.Errorf("failed to look for entities inside %s: %w", u, err)
+	}
+
+	return inside, nil
+}
+
+// findReferrers returns the contexts, domains and concepts outside u with a relation to u
+// or to an address inside u, ordered by address.
 func findReferrers(ctx context.Context, tx *sql.Tx, u *uri.URI) ([]*uri.URI, error) {
 	// CROSS JOIN makes SQLite start from the relations. Otherwise it can read every entity.
-	rows, err := tx.QueryContext(ctx, `
+	referrers, err := queryAddresses(ctx, tx, `
 SELECT DISTINCT uri
 FROM entity_relations
 CROSS JOIN entities ON uri = source_uri
-WHERE target_uri = ?1 AND source_uri <> ?1 AND entity_type IN ('context', 'domain', 'concept')
+WHERE (target_uri = ?1 OR (target_uri > ?1 || '/' AND target_uri < ?1 || '0'))
+  AND NOT (source_uri = ?1 OR (source_uri > ?1 || '/' AND source_uri < ?1 || '0'))
+  AND entity_type IN ('context', 'domain', 'concept')
 ORDER BY uri`, u.Raw)
 	if err != nil {
 		return nil, fmt.Errorf("failed to look for relations to %s: %w", u, err)
 	}
 
+	return referrers, nil
+}
+
+func queryAddresses(ctx context.Context, tx *sql.Tx, query, address string) ([]*uri.URI, error) {
+	rows, err := tx.QueryContext(ctx, query, address)
+	if err != nil {
+		return nil, err
+	}
+
 	defer func() { _ = rows.Close() }()
 
-	var referrers []*uri.URI
+	var found []*uri.URI
 
 	for rows.Next() {
-		var address string
+		var raw string
 
-		if err := rows.Scan(&address); err != nil {
-			return nil, fmt.Errorf("failed to read a relation to %s: %w", u, err)
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
 		}
 
-		source, err := uri.Parse(address)
+		u, err := uri.Parse(raw)
 		if err != nil {
 			return nil, err
 		}
 
-		referrers = append(referrers, source)
+		found = append(found, u)
 	}
 
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("failed to look for relations to %s: %w", u, err)
-	}
-
-	return referrers, nil
+	return found, rows.Err()
 }
 
 func unlinkEntity(

@@ -12,7 +12,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jjmrocha/scio/internal/index"
 	"github.com/jjmrocha/scio/internal/model"
+	"github.com/jjmrocha/scio/internal/outbox"
 	"github.com/jjmrocha/scio/internal/storage"
 	"github.com/jjmrocha/scio/internal/uri"
 )
@@ -353,6 +355,187 @@ func TestConceptDelete(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []model.RelationRef{{Type: implementsURI, Target: paymentsURI}}, shop.Relations)
 	})
+}
+
+func TestDomainDelete(t *testing.T) {
+	const limitURI, neighbourURI = rulesURI + "/concepts/limit", rulesURI + "-2"
+	link := func(target string) model.RelationRef { return model.RelationRef{Type: implementsURI, Target: target} }
+	concept := func(address string) string { return mustReplace(t, policyFile(1), policyURI, address) }
+	confirmed := func(version int) map[string]any {
+		arguments := deleteArguments(rulesURI, version)
+		arguments["confirm"] = true
+		return arguments
+	}
+
+	t.Run("removes the domain, its concepts and the relations to them", func(t *testing.T) {
+		// given
+		files := map[string]string{
+			rulesURI: domainFile(rulesURI, 1), policyURI: policyFile(1), limitURI: concept(limitURI),
+			neighbourURI: domainFile(neighbourURI, 1), neighbourURI + "/concepts/policy": concept(neighbourURI + "/concepts/policy"),
+		}
+		kept := []model.RelationRef{link(paymentsURI), link(neighbourURI + "/concepts/policy")}
+		for _, tc := range tagCases() {
+			files[tc.address] = tc.relationFile(t, link(rulesURI), kept[0], link("scio://contexts/payments/domains/RULES/concepts/POLICY"), link(limitURI), kept[1])
+		}
+		server := mustPolicyServer(t, files)
+		// when
+		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "domain_delete", Arguments: confirmed(3)})
+		// then
+		require.NoError(t, err)
+		require.False(t, result.IsError, mustResultText(t, result))
+		assert.JSONEq(t, `{"uri":"`+rulesURI+`","deleted":true,"action":"deleted","deleted_count":2,"updated_entities":["scio://contexts/shop","scio://contexts/shop/domains/pricing","`+discountURI+`"]}`, mustResultText(t, result))
+		assert.Equal(t, int32(1), server.wakeCount.Load())
+		for _, tc := range tagCases() {
+			assert.Equal(t, updatedFile(t, tc.relationFile(t, kept...)), mustReadText(t, server, tc.address))
+		}
+		for _, address := range []string{rulesURI, policyURI, limitURI} {
+			_, err = server.session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: address})
+			assert.Error(t, err, address)
+		}
+		assert.Equal(t, files[neighbourURI], mustReadText(t, server, neighbourURI))
+		assert.Equal(t, files[neighbourURI+"/concepts/policy"], mustReadText(t, server, neighbourURI+"/concepts/policy"))
+	})
+
+	t.Run("empty domain needs no confirmation", func(t *testing.T) {
+		// given
+		server := mustPolicyServer(t, map[string]string{rulesURI: domainFile(rulesURI, 1)})
+		// when
+		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "domain_delete", Arguments: deleteArguments(strings.Replace(rulesURI, "rules", "Rules", 1), 3)})
+		// then
+		require.NoError(t, err)
+		require.False(t, result.IsError, mustResultText(t, result))
+		assert.JSONEq(t, `{"uri":"`+rulesURI+`","deleted":true,"action":"deleted","deleted_count":0,"updated_entities":[]}`, mustResultText(t, result))
+	})
+
+	t.Run("concept with a broken file does not block the delete", func(t *testing.T) {
+		// given
+		server := mustPolicyServer(t, map[string]string{rulesURI: domainFile(rulesURI, 1), policyURI: policyFile(1)})
+		u, err := uri.Parse(policyURI)
+		require.NoError(t, err)
+		require.NoError(t, storage.SaveFile(server.rootDir, u, []byte("just text\n")))
+		// when
+		result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "domain_delete", Arguments: confirmed(3)})
+		// then
+		require.NoError(t, err)
+		assert.False(t, result.IsError, mustResultText(t, result))
+	})
+
+	t.Run("failure changes nothing", func(t *testing.T) {
+		tests := []struct {
+			name            string
+			schema          int
+			arguments       map[string]any
+			expectedCode    string
+			expectedDetails map[string]any
+		}{
+			{
+				name: "concepts without confirmation", schema: 1, arguments: deleteArguments(rulesURI, 3), expectedCode: "CONFIRMATION_REQUIRED",
+				expectedDetails: map[string]any{"entity_uri": rulesURI, "child_concepts": float64(1)},
+			},
+			{
+				name: "other version, also without confirmation", schema: 1, arguments: deleteArguments(rulesURI, 2), expectedCode: "VERSION_CONFLICT",
+				expectedDetails: map[string]any{"expected_version": float64(2), "current_version": float64(3), "entity_uri": rulesURI},
+			},
+			{
+				name: "other version with confirmation", schema: 1, arguments: confirmed(4), expectedCode: "VERSION_CONFLICT",
+				expectedDetails: map[string]any{"expected_version": float64(4), "current_version": float64(3), "entity_uri": rulesURI},
+			},
+			{
+				name: "concept address", schema: 1, arguments: deleteArguments(policyURI, 3), expectedCode: "INVALID_URI_FORMAT",
+				expectedDetails: map[string]any{"uri": policyURI, "expected_pattern": tagCases()[1].pattern},
+			},
+			{
+				name: "unknown domain", schema: 1, arguments: deleteArguments(neighbourURI, 3), expectedCode: "NOT_FOUND",
+				expectedDetails: map[string]any{"entity_type": "domain", "uri": neighbourURI},
+			},
+			{
+				name: "newer schema", schema: 2, arguments: confirmed(3), expectedCode: "SCHEMA_UNSUPPORTED",
+				expectedDetails: map[string]any{"schema": float64(2), "supported_versions": []any{float64(1)}},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// given
+				files := map[string]string{
+					rulesURI: domainFile(rulesURI, tc.schema), policyURI: policyFile(1),
+					"scio://contexts/shop": tagCases()[0].relationFile(t, link(policyURI)),
+				}
+				server := mustPolicyServer(t, files)
+				// when
+				result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "domain_delete", Arguments: tc.arguments})
+				// then
+				require.NoError(t, err)
+				assert.True(t, result.IsError)
+				toolErr := mustToolError(t, result)
+				assert.Equal(t, tc.expectedCode, toolErr.ErrorCode)
+				assert.Equal(t, tc.expectedDetails, toolErr.Details)
+				for address, content := range files {
+					assert.Equal(t, content, mustReadText(t, server, address))
+				}
+				assert.Equal(t, int32(0), server.wakeCount.Load())
+			})
+		}
+	})
+
+	t.Run("old concept files go away when the domain is created again before the worker runs", func(t *testing.T) {
+		// given
+		idx := mustIndex(t)
+		server := mustServer(t, idx)
+		mustCallTool(t, server, "context_create", entityArguments(paymentsURI, "Payments"))
+		mustCallTool(t, server, "domain_create", entityArguments(rulesURI, "Rules"))
+		mustCallTool(t, server, "concept_create", entityArguments(policyURI, "Policy"))
+		apply := func(file index.PendingFile) error { return outbox.Apply(server.rootDir, file) }
+		require.NoError(t, idx.FlushOutbox(t.Context(), apply))
+		mustCallTool(t, server, "domain_delete", confirmed(1))
+		mustCallTool(t, server, "domain_create", entityArguments(rulesURI, "New Rules"))
+		// when
+		err := idx.FlushOutbox(t.Context(), apply)
+		// then
+		assert.NoError(t, err)
+		entries, err := os.ReadDir(filepath.Join(server.rootDir, "contexts", "payments", "domains", "rules"))
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		assert.Equal(t, "domain.md", entries[0].Name())
+	})
+
+	t.Run("no concept that is created at the same time remains without its domain", func(t *testing.T) {
+		// given
+		const count = 8
+		server := mustServer(t, mustIndex(t))
+		mustCallTool(t, server, "context_create", entityArguments(paymentsURI, "Payments"))
+		mustCallTool(t, server, "domain_create", entityArguments(rulesURI, "Rules"))
+		call := func(tool string, arguments map[string]any, done chan<- string) {
+			result, err := server.session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: arguments})
+			if err != nil {
+				done <- err.Error()
+				return
+			}
+			if result.IsError {
+				done <- mustToolError(t, result).ErrorCode
+				return
+			}
+			done <- ""
+		}
+		created, deleted := make(chan string, count), make(chan string, 1)
+		// when
+		for i := range count {
+			go call("concept_create", entityArguments(fmt.Sprintf("%s/concepts/rule-%d", rulesURI, i), "Rule"), created)
+		}
+		go call("domain_delete", confirmed(1), deleted)
+		// then
+		assert.Empty(t, <-deleted)
+		for range count {
+			assert.Contains(t, []string{"", "PARENT_NOT_FOUND"}, <-created)
+		}
+		assert.JSONEq(t, `[]`, mustCallTool(t, server, "find_by_name", map[string]any{"query": "Rule"}))
+	})
+}
+
+const rulesURI = "scio://contexts/payments/domains/rules"
+
+func domainFile(address string, schema int) string {
+	return fmt.Sprintf("---\nentity: domain\nschema: %d\nuri: %s\nname: Rules\nversion: 3\n---\nText.\n", schema, address)
 }
 
 const policyURI = "scio://contexts/payments/domains/rules/concepts/policy"

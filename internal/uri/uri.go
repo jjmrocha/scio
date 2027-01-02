@@ -3,6 +3,7 @@ package uri
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jjmrocha/scio/internal/model"
 )
@@ -50,6 +51,13 @@ func Parse(raw string) (*URI, error) {
 
 func (uri *URI) String() string {
 	return uri.Raw
+}
+
+// Contains says whether address is this entity or lies inside it. It ignores the case of address.
+func (uri *URI) Contains(address string) bool {
+	address = strings.ToLower(address)
+
+	return address == uri.Raw || strings.HasPrefix(address, uri.Raw+"/")
 }
 
 func (uri *URI) ParentURI() (string, error) {

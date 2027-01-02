@@ -203,6 +203,34 @@ func TestParentURI(t *testing.T) {
 	})
 }
 
+func TestContains(t *testing.T) {
+	const pricing = "scio://contexts/shop/domains/pricing"
+
+	tests := []struct {
+		name     string
+		address  string
+		expected bool
+	}{
+		{name: "the entity itself", address: pricing, expected: true},
+		{name: "concept inside", address: pricing + "/concepts/discount", expected: true},
+		{name: "uppercase letters", address: "scio://contexts/shop/domains/Pricing/concepts/DISCOUNT", expected: true},
+		{name: "neighbour whose name starts the same", address: pricing + "-rules/concepts/discount"},
+		{name: "parent", address: "scio://contexts/shop"},
+		{name: "empty text", address: ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// given
+			u := mustParse(t, pricing)
+			// when
+			result := u.Contains(tc.address)
+			// then
+			assert.Equal(t, tc.expected, result)
+		})
+	}
+}
+
 func TestString(t *testing.T) {
 	// given
 	raw := "scio://tags/critical"

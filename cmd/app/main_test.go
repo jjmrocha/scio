@@ -454,6 +454,28 @@ func TestRun(t *testing.T) {
 		assert.NoError(t, <-done)
 	})
 
+	t.Run("folder of a deleted domain is removed, also a file that was added by hand", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustWriteFile(t, root, "contexts/shop/context.md", "---\nentity: context\nschema: 1\nuri: scio://contexts/shop\nname: Shop\nversion: 1\n---\n")
+		mustWriteFile(t, root, "contexts/shop/domains/rules/domain.md", "---\nentity: domain\nschema: 1\nuri: scio://contexts/shop/domains/rules\nname: Rules\nversion: 3\n---\n")
+		mustWriteFile(t, root, "contexts/shop/domains/rules/policy.md", "---\nentity: concept\nschema: 1\nuri: scio://contexts/shop/domains/rules/concepts/policy\nname: Policy\nversion: 1\n---\n")
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		done := startRun(t.Context(), root, serverTransport)
+		session := mustConnect(t, clientTransport)
+		mustWriteFile(t, root, "contexts/shop/domains/rules/notes.md", "Added by hand.\n")
+		// when
+		result := mustCallTool(t, session, "domain_delete", map[string]any{"uri": "scio://contexts/shop/domains/rules", "expected_version": 3, "confirm": true})
+		// then
+		assert.JSONEq(t, `{"uri":"scio://contexts/shop/domains/rules","deleted":true,"action":"deleted","deleted_count":1,"updated_entities":[]}`, result)
+		assert.Eventually(t, func() bool {
+			_, statErr := os.Stat(filepath.Join(root, "contexts", "shop", "domains", "rules"))
+			return errors.Is(statErr, fs.ErrNotExist)
+		}, 5*time.Second, 10*time.Millisecond)
+		require.NoError(t, session.Close())
+		assert.NoError(t, <-done)
+	})
+
 	t.Run("added relation is written to the context file", func(t *testing.T) {
 		// given
 		root := t.TempDir()

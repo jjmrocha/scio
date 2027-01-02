@@ -64,6 +64,18 @@ func TestConstructors(t *testing.T) {
 			},
 		},
 		{
+			name: "delete that needs a confirmation",
+			build: func(t testing.TB) *outputs.AppError {
+				return outputs.ConfirmationRequired(mustParseURI(t, "scio://contexts/shop/domains/pricing"), 12)
+			},
+			expectedCode: outputs.ErrConfirmationRequired,
+			expectedDetails: map[string]any{
+				"entity_uri":     "scio://contexts/shop/domains/pricing",
+				"child_concepts": 12,
+			},
+			expectedRecoverable: true,
+		},
+		{
 			name:         "address already taken",
 			build:        func(testing.TB) *outputs.AppError { return outputs.AlreadyExists("tag", "scio://tags/critical") },
 			expectedCode: outputs.ErrAlreadyExists,

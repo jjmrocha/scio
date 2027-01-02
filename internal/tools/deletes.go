@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -115,29 +114,17 @@ func (h *handlers) conceptDelete(ctx context.Context, _ *mcp.CallToolRequest, in
 		return nil, nil, err
 	}
 
-	check := func(current []byte) error {
-		concept, parseErr := model.ParseConcept(string(current))
+	updated, err := h.deleteKnowledge(ctx, u, func(current string, _ []*uri.URI) error {
+		concept, parseErr := model.ParseConcept(current)
 		if parseErr != nil {
 			return parseErr
 		}
 
 		return checkRevision(u, concept.Schema, concept.Version, &in.ExpectedVersion)
-	}
-
-	unlink := func(source *uri.URI, current []byte) (index.EntityState, error) {
-		return h.withoutRelationsTo(u, source, string(current))
-	}
-
-	updated, err := h.idx.DeleteKnowledge(ctx, u, h.readFile, check, unlink)
-	if errors.Is(err, index.ErrNotFound) {
-		return nil, nil, outputs.NotFound(u.Entity, u.Raw)
-	}
-
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-
-	h.wake()
 
 	data, err := json.Marshal(struct {
 		deletedItem
@@ -148,6 +135,89 @@ func (h *handlers) conceptDelete(ctx context.Context, _ *mcp.CallToolRequest, in
 	}
 
 	return textResult(string(data)), nil, nil
+}
+
+type domainDeleteInput struct {
+	URI             string `json:"uri" jsonschema:"the address of the domain to delete"`
+	ExpectedVersion int    `json:"expected_version" jsonschema:"the version that you read, to detect changes by others"`
+	Confirm         bool   `json:"confirm,omitempty" jsonschema:"must be true to delete a domain that has concepts"`
+}
+
+var domainDeleteTool = &mcp.Tool{
+	Name:  "domain_delete",
+	Title: "Delete Domain",
+	Description: "Deletes a domain and all its concepts. The whole folder of the domain is removed, also files that were added to it by hand. " +
+		"When the domain has concepts and confirm is not true, nothing is deleted, and the error says how many concepts there are. " +
+		"It also removes the relations that point to the domain or its concepts from other contexts, domains and concepts, " +
+		"and each of them gets a new version. " +
+		"expected_version must be the current version of the domain, otherwise nothing changes. " +
+		"Returns JSON that confirms the delete. deleted_count is the number of deleted concepts, " +
+		"and updated_entities lists the addresses of the changed entities.",
+	Annotations: &mcp.ToolAnnotations{
+		DestructiveHint: new(true),
+		OpenWorldHint:   new(false),
+	},
+}
+
+func (h *handlers) domainDelete(ctx context.Context, _ *mcp.CallToolRequest, in domainDeleteInput) (*mcp.CallToolResult, any, error) {
+	u, err := parseAddress(in.URI, domainAddress)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var concepts int
+
+	updated, err := h.deleteKnowledge(ctx, u, func(current string, inside []*uri.URI) error {
+		domain, checkErr := model.ParseDomain(current)
+		if checkErr != nil {
+			return checkErr
+		}
+
+		if checkErr = checkRevision(u, domain.Schema, domain.Version, &in.ExpectedVersion); checkErr != nil {
+			return checkErr
+		}
+
+		concepts = len(inside)
+		if concepts > 0 && !in.Confirm {
+			return outputs.ConfirmationRequired(u, concepts)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	data, err := json.Marshal(struct {
+		deletedItem
+		DeletedCount    int      `json:"deleted_count"`
+		UpdatedEntities []string `json:"updated_entities"`
+	}{deletedItem: newDeletedItem(u), DeletedCount: concepts, UpdatedEntities: updated})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return textResult(string(data)), nil, nil
+}
+
+func (h *handlers) deleteKnowledge(ctx context.Context, u *uri.URI, check func(current string, inside []*uri.URI) error) ([]string, error) {
+	updated, err := h.idx.DeleteKnowledge(ctx, u, h.readFile,
+		func(current []byte, inside []*uri.URI) error { return check(string(current), inside) },
+		func(source *uri.URI, current []byte) (index.EntityState, error) {
+			return h.withoutRelationsTo(u, source, string(current))
+		},
+	)
+	if errors.Is(err, index.ErrNotFound) {
+		return nil, outputs.NotFound(u.Entity, u.Raw)
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	h.wake()
+
+	return updated, nil
 }
 
 func (h *handlers) withoutRelationsTo(target, source *uri.URI, current string) (index.EntityState, error) {
@@ -161,7 +231,7 @@ func (h *handlers) withoutRelationsTo(target, source *uri.URI, current string) (
 	}
 
 	*entity.relations = slices.DeleteFunc(*entity.relations, func(r model.RelationRef) bool {
-		return strings.EqualFold(r.Target, target.Raw)
+		return target.Contains(r.Target)
 	})
 
 	return h.nextState(entity)
