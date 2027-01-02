@@ -137,10 +137,31 @@ func (h *handlers) conceptDelete(ctx context.Context, _ *mcp.CallToolRequest, in
 	return textResult(string(data)), nil, nil
 }
 
-type domainDeleteInput struct {
-	URI             string `json:"uri" jsonschema:"the address of the domain to delete"`
+type recursiveDeleteInput struct {
+	URI             string `json:"uri" jsonschema:"the address of the entity to delete"`
 	ExpectedVersion int    `json:"expected_version" jsonschema:"the version that you read, to detect changes by others"`
-	Confirm         bool   `json:"confirm,omitempty" jsonschema:"must be true to delete a domain that has concepts"`
+	Confirm         bool   `json:"confirm,omitempty" jsonschema:"must be true to delete an entity that is not empty"`
+}
+
+var contextDeleteTool = &mcp.Tool{
+	Name:  "context_delete",
+	Title: "Delete Context",
+	Description: "Deletes a context and everything inside it: its domains, concepts, tags and relation types. " +
+		"The whole folder of the context is removed, also files that were added to it by hand. " +
+		"When the context is not empty and confirm is not true, nothing is deleted, and the error says how much there is inside. " +
+		"It also removes the relations that point into the context from other contexts, domains and concepts, " +
+		"and each of them gets a new version. " +
+		"expected_version must be the current version of the context, otherwise nothing changes. " +
+		"Returns JSON that confirms the delete. deleted_count is the number of entities deleted inside the context, " +
+		"and updated_entities lists the addresses of the changed entities.",
+	Annotations: &mcp.ToolAnnotations{
+		DestructiveHint: new(true),
+		OpenWorldHint:   new(false),
+	},
+}
+
+func (h *handlers) contextDelete(ctx context.Context, _ *mcp.CallToolRequest, in recursiveDeleteInput) (*mcp.CallToolResult, any, error) {
+	return h.deleteWithContents(ctx, in, contextAddress)
 }
 
 var domainDeleteTool = &mcp.Tool{
@@ -159,27 +180,31 @@ var domainDeleteTool = &mcp.Tool{
 	},
 }
 
-func (h *handlers) domainDelete(ctx context.Context, _ *mcp.CallToolRequest, in domainDeleteInput) (*mcp.CallToolResult, any, error) {
-	u, err := parseAddress(in.URI, domainAddress)
+func (h *handlers) domainDelete(ctx context.Context, _ *mcp.CallToolRequest, in recursiveDeleteInput) (*mcp.CallToolResult, any, error) {
+	return h.deleteWithContents(ctx, in, domainAddress)
+}
+
+func (h *handlers) deleteWithContents(ctx context.Context, in recursiveDeleteInput, rule addressRule) (*mcp.CallToolResult, any, error) {
+	u, err := parseAddress(in.URI, rule)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	var concepts int
+	var deleted int
 
 	updated, err := h.deleteKnowledge(ctx, u, func(current string, inside []*uri.URI) error {
-		domain, checkErr := model.ParseDomain(current)
+		entity, checkErr := parseKnowledge(u.Entity, current)
 		if checkErr != nil {
 			return checkErr
 		}
 
-		if checkErr = checkRevision(u, domain.Schema, domain.Version, &in.ExpectedVersion); checkErr != nil {
+		if checkErr = checkRevision(u, entity.schema, *entity.version, &in.ExpectedVersion); checkErr != nil {
 			return checkErr
 		}
 
-		concepts = len(inside)
-		if concepts > 0 && !in.Confirm {
-			return outputs.ConfirmationRequired(u, concepts)
+		deleted = len(inside)
+		if deleted > 0 && !in.Confirm {
+			return outputs.ConfirmationRequired(u, inside)
 		}
 
 		return nil
@@ -192,7 +217,7 @@ func (h *handlers) domainDelete(ctx context.Context, _ *mcp.CallToolRequest, in 
 		deletedItem
 		DeletedCount    int      `json:"deleted_count"`
 		UpdatedEntities []string `json:"updated_entities"`
-	}{deletedItem: newDeletedItem(u), DeletedCount: concepts, UpdatedEntities: updated})
+	}{deletedItem: newDeletedItem(u), DeletedCount: deleted, UpdatedEntities: updated})
 	if err != nil {
 		return nil, nil, err
 	}

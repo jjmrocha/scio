@@ -66,12 +66,15 @@ func TestConstructors(t *testing.T) {
 		{
 			name: "delete that needs a confirmation",
 			build: func(t testing.TB) *outputs.AppError {
-				return outputs.ConfirmationRequired(mustParseURI(t, "scio://contexts/shop/domains/pricing"), 12)
+				return outputs.ConfirmationRequired(mustParseURI(t, "scio://contexts/shop/domains/pricing"), []*uri.URI{
+					mustParseURI(t, "scio://contexts/shop/domains/pricing/concepts/discount"),
+					mustParseURI(t, "scio://contexts/shop/domains/pricing/concepts/margin"),
+				})
 			},
 			expectedCode: outputs.ErrConfirmationRequired,
 			expectedDetails: map[string]any{
 				"entity_uri":     "scio://contexts/shop/domains/pricing",
-				"child_concepts": 12,
+				"child_concepts": 2,
 			},
 			expectedRecoverable: true,
 		},
@@ -317,6 +320,24 @@ func TestConstructors(t *testing.T) {
 			assert.Equal(t, tc.expectedRecoverable, result.Recoverable)
 		})
 	}
+}
+
+func TestConfirmationRequired(t *testing.T) {
+	// given
+	shop := mustParseURI(t, "scio://contexts/shop")
+	inside := []*uri.URI{
+		mustParseURI(t, "scio://contexts/shop/domains/pricing"),
+		mustParseURI(t, "scio://contexts/shop/domains/pricing/concepts/discount"),
+		mustParseURI(t, "scio://contexts/shop/domains/pricing/concepts/margin"),
+		mustParseURI(t, "scio://contexts/shop/tags/local"),
+	}
+	// when
+	result := outputs.ConfirmationRequired(shop, inside)
+	// then
+	assert.Equal(t, "the context scio://contexts/shop was not deleted, because it is not empty (domains: 1, concepts: 2, tags: 1, relation types: 0)", result.Message)
+	assert.Equal(t, map[string]any{
+		"entity_uri": "scio://contexts/shop", "child_domains": 1, "child_concepts": 2, "child_tags": 1, "child_relations": 0,
+	}, result.Details)
 }
 
 func TestBatchValidationFailed(t *testing.T) {

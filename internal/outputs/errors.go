@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jjmrocha/go-algo/bag"
+	"github.com/jjmrocha/go-algo/fn"
+
 	"github.com/jjmrocha/scio/internal/model"
 	"github.com/jjmrocha/scio/internal/uri"
 )
@@ -357,15 +360,43 @@ func RelationInUse(relation *uri.URI, count int, examples []string) *AppError {
 	}
 }
 
-func ConfirmationRequired(domain *uri.URI, concepts int) *AppError {
+type childKind struct {
+	entityType string
+	label      string
+	detail     string
+}
+
+var domainChildren = []childKind{{model.EntityTypeConcept, "concepts", "child_concepts"}}
+
+var contextChildren = []childKind{
+	{model.EntityTypeDomain, "domains", "child_domains"},
+	{model.EntityTypeConcept, "concepts", "child_concepts"},
+	{model.EntityTypeTag, "tags", "child_tags"},
+	{model.EntityTypeRelation, "relation types", "child_relations"},
+}
+
+// ConfirmationRequired is for the delete of a domain or a context. inside has every entity that would be deleted with it.
+func ConfirmationRequired(u *uri.URI, inside []*uri.URI) *AppError {
+	kinds := domainChildren
+	if u.Entity == model.EntityTypeContext {
+		kinds = contextChildren
+	}
+
+	counts := bag.Of(fn.Map(inside, func(child *uri.URI) string { return child.Entity }))
+	details := map[string]any{detailEntityURI: u.Raw}
+	summary := make([]string, 0, len(kinds))
+
+	for _, kind := range kinds {
+		count := counts.Count(kind.entityType)
+		details[kind.detail] = count
+		summary = append(summary, fmt.Sprintf("%s: %d", kind.label, count))
+	}
+
 	return &AppError{
-		Message:   fmt.Sprintf("the domain %s was not deleted, because it is not empty (concepts: %d)", domain.Raw, concepts),
-		ErrorCode: ErrConfirmationRequired,
-		Details: map[string]any{
-			detailEntityURI:  domain.Raw,
-			"child_concepts": concepts,
-		},
-		SuggestedAction: fmt.Sprintf("Retry with confirm=true to delete %s and all its concepts", domain.Raw),
+		Message:         fmt.Sprintf("the %s %s was not deleted, because it is not empty (%s)", u.Entity, u.Raw, strings.Join(summary, ", ")),
+		ErrorCode:       ErrConfirmationRequired,
+		Details:         details,
+		SuggestedAction: fmt.Sprintf("Retry with confirm=true to delete %s and everything inside it", u.Raw),
 		Recoverable:     true,
 	}
 }

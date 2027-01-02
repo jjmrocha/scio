@@ -390,7 +390,7 @@ func findUsage(ctx context.Context, tx *sql.Tx, u *uri.URI) error {
 	return nil
 }
 
-// DeleteKnowledge deletes a concept or a domain with everything inside it, and the relations from outside
+// DeleteKnowledge deletes a context, a domain or a concept with everything inside it, and the relations from outside
 // that point to any of them. It returns the addresses of the entities that had such a relation.
 // check gets the entities inside u, and can refuse the delete.
 // unlink returns the state of an entity without the relations to u or to an address inside u.
@@ -402,7 +402,7 @@ func (i *Index) DeleteKnowledge(
 	check func(current []byte, inside []*uri.URI) error,
 	unlink func(source *uri.URI, current []byte) (EntityState, error),
 ) ([]string, error) {
-	if u.Entity != model.EntityTypeConcept && u.Entity != model.EntityTypeDomain {
+	if u.Entity == model.EntityTypeTag || u.Entity == model.EntityTypeRelation {
 		return nil, fmt.Errorf("a %s cannot be deleted", u.Entity)
 	}
 

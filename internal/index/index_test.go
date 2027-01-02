@@ -1200,15 +1200,53 @@ func TestDeleteKnowledge(t *testing.T) {
 		}
 	})
 
-	t.Run("context is refused", func(t *testing.T) {
+	t.Run("context goes with every kind of entity inside it", func(t *testing.T) {
 		// given
-		idx := mustOpen(t, ":memory:")
+		const shop, localTag, localRelation = "scio://contexts/shop", "scio://contexts/shop/tags/local", "scio://contexts/shop/relations/owns"
+		path := filepath.Join(t.TempDir(), "knowledge.db")
+		idx := mustOpen(t, path)
 		t.Cleanup(func() { _ = idx.Close() })
-		mustAddEntities(t, idx, file(t, bank, "Bank", nil))
+		mustAddEntities(t, idx,
+			file(t, shop, "Shop", []string{localTag}, toPolicy),
+			file(t, localTag, "", nil),
+			file(t, localRelation, "", nil),
+			file(t, "scio://contexts/shop/domains/rules", "Rules", nil),
+			file(t, policy, "Policy", nil, model.RelationRef{Type: localRelation, Target: bank}),
+			file(t, "scio://contexts/shop-2", "Shop 2", nil, toBank),
+			file(t, "scio://tags/kept", "", nil),
+			file(t, bank, "Bank", nil, toPolicy),
+		)
 		// when
-		_, err := idx.DeleteKnowledge(t.Context(), mustParseURI(t, bank), readText("file"), accept, unlink)
+		result, err := idx.DeleteKnowledge(t.Context(), mustParseURI(t, shop), readText("file"), accept, unlink)
 		// then
-		assert.EqualError(t, err, "a context cannot be deleted")
+		assert.NoError(t, err)
+		assert.Equal(t, []string{bank}, result)
+		assert.Equal(t, 3, mustCountRows(t, path, "entities"))
+		assert.Equal(t, []tagRow{{bank, "scio://tags/kept"}}, mustTagRows(t, path))
+		assert.Equal(t, []relationRow{{bank, uses, bank}, {"scio://contexts/shop-2", uses, bank}}, mustRelationRows(t, path))
+		assert.ElementsMatch(t, []outboxRow{
+			{uri: bank, path: "contexts/bank/context.md", operation: "write", content: sql.NullString{String: "new of " + bank + ", was file", Valid: true}},
+			{uri: shop, path: "contexts/shop/context.md", operation: "delete"},
+			{uri: localTag, path: "contexts/shop/tags/local.md", operation: "delete"},
+			{uri: localRelation, path: "contexts/shop/relations/owns.md", operation: "delete"},
+			{uri: "scio://contexts/shop/domains/rules", path: "contexts/shop/domains/rules/domain.md", operation: "delete"},
+			{uri: policy, path: "contexts/shop/domains/rules/policy.md", operation: "delete"},
+		}, mustOutboxRows(t, path))
+	})
+
+	t.Run("tags and relation types are refused", func(t *testing.T) {
+		for rawURI, expected := range map[string]string{"scio://tags/kept": "a tag cannot be deleted", uses: "a relation cannot be deleted"} {
+			t.Run(rawURI, func(t *testing.T) {
+				// given
+				idx := mustOpen(t, ":memory:")
+				t.Cleanup(func() { _ = idx.Close() })
+				mustAddEntities(t, idx, file(t, rawURI, "", nil))
+				// when
+				_, err := idx.DeleteKnowledge(t.Context(), mustParseURI(t, rawURI), readText("file"), accept, unlink)
+				// then
+				assert.EqualError(t, err, expected)
+			})
+		}
 	})
 
 	t.Run("closed index", func(t *testing.T) {

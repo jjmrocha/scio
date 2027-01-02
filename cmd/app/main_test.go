@@ -476,6 +476,27 @@ func TestRun(t *testing.T) {
 		assert.NoError(t, <-done)
 	})
 
+	t.Run("folder of a deleted context is removed", func(t *testing.T) {
+		// given
+		root := t.TempDir()
+		mustWriteFile(t, root, "contexts/shop/context.md", "---\nentity: context\nschema: 1\nuri: scio://contexts/shop\nname: Shop\nversion: 3\n---\n")
+		mustWriteFile(t, root, "contexts/shop/tags/local.md", "---\nentity: tag\nschema: 1\nuri: scio://contexts/shop/tags/local\nversion: 1\n---\n")
+		mustWriteFile(t, root, "contexts/shop/domains/rules/domain.md", "---\nentity: domain\nschema: 1\nuri: scio://contexts/shop/domains/rules\nname: Rules\nversion: 1\n---\n")
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		done := startRun(t.Context(), root, serverTransport)
+		session := mustConnect(t, clientTransport)
+		// when
+		mustCallTool(t, session, "context_delete", map[string]any{"uri": "scio://contexts/shop", "expected_version": 3, "confirm": true})
+		// then
+		assert.Eventually(t, func() bool {
+			_, statErr := os.Stat(filepath.Join(root, "contexts", "shop"))
+			return errors.Is(statErr, fs.ErrNotExist)
+		}, 5*time.Second, 10*time.Millisecond)
+		assert.DirExists(t, filepath.Join(root, "contexts"))
+		require.NoError(t, session.Close())
+		assert.NoError(t, <-done)
+	})
+
 	t.Run("added relation is written to the context file", func(t *testing.T) {
 		// given
 		root := t.TempDir()
